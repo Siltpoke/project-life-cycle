@@ -172,6 +172,7 @@ Commits as `docs(journal): <phase> <feature>`.
 - No handoff doc — that file was retired; its one non-derivable content (findings/gotchas) lands in the journal FACT entry at track close (`skills/project-lifecycle/references/journal-schema.md` §"The FACT entry"; `skills/project-lifecycle/references/cadence.md` §"Track close"), the PR body's §1-3 come from `skills/project-lifecycle/references/handoff-template.md`'s retained appendix template instead
 - Push branch
 - Open PR with 3-section body (§1 What was done w/ Use cases / §2 Why this approach / §3 Requirements satisfied — close each AC explicitly)
+- Link the phase's evidence file `docs/evidence/<phase>.md` (before / expected / after per surface) in the PR body — `.github/pull_request_template.md` carries the slots; schema in `skills/project-lifecycle/references/pr-evidence.md`; or record `SKIP: pr-evidence -- <security-embargo|hotfix|no-observable-surface>`
 - Post test evidence as PR COMMENT (raw output blocks per `skills/project-lifecycle/references/ci-cd-gates.md`)
 - Dispatch the independent reviewer (`skills/project-lifecycle/references/reviewer-brief.md`) — the sole review gate, whose computed verdict gates the merge. `@copilot review` is an optional advisory pass on top, never a gate (and is unavailable anyway under Pattern E, when Actions billing is blocked) — per `skills/project-lifecycle/references/copilot-review-loop.md`
 

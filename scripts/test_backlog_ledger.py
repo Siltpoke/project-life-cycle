@@ -1400,7 +1400,7 @@ def test_ac7_the_finished_stations_surface_cannot_also_claim_a_station_is_in_fli
     # is what actually notices.
     filed = len(parsed["doing"]) + len(parsed["mainline_done"]) + len(parsed["mainline"])
     assert filed == 2, f"each row belongs in exactly one band, got {filed} filings for 2 rows"
-    assert not (set(parsed["doing"]) & set(parsed["mainline_done"]))
+    assert not (set(d["name"] for d in parsed["doing"]) & set(parsed["mainline_done"]))
 
 
 def test_ac14a_the_in_progress_prose_asserts_no_completion_state() -> None:

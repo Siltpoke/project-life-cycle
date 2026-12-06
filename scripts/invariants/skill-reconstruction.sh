@@ -147,11 +147,35 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
   ' "$destpath" > "$WORK/block.$i"
 
   # marker leak: a bracket marker that belongs in SKILL.md must not ride out inside a moved block
-  if $GREP -qE 'plc-review-digest' "$WORK/block.$i" 2>/dev/null; then
+  if $GREP -qE 'plc-p3[14]' "$WORK/block.$i" 2>/dev/null; then
     fail "moved block '$bid' carries a plc-p31/plc-p34 bracket marker into '$dest' -- such markers must stay in $SKILL"
   fi
 
   i=$((i + 1))
+done
+
+# ---- plc-add audit -----------------------------------------------------------
+# A post-move addition to SKILL.md must be wrapped in `<!-- plc-add:ID -->` ... `<!-- /plc-add:ID -->`
+# and declared in the manifest as `# plc-add: ID -- <reason>`. Wrapped lines are SKIPPED by the
+# reconstruction below, so the byte-equality against the pre-move blob still holds. Abuse is caught
+# by that same cmp, not by a second oracle: unwrapped new content leaves an extra line; wrapping
+# in-blob content leaves a gap. This audit only forces the two sides (marker <-> declaration) to
+# agree. HONEST BOUNDARY: a declaration proves "this span is a later addition, not a move" -- it
+# does not prove the span's content is right.
+ADD_SKILL_IDS="$(sed -n 's/^<!-- plc-add:\([^ ]*\) -->$/\1/p' "$SKILL" | sort)"
+ADD_SKILL_CLOSE="$(sed -n 's/^<!-- \/plc-add:\([^ ]*\) -->$/\1/p' "$SKILL" | sort)"
+[ "$ADD_SKILL_IDS" = "$ADD_SKILL_CLOSE" ] \
+  || fail "plc-add open/close markers in $SKILL do not pair up (open: [$(printf '%s' "$ADD_SKILL_IDS" | tr '\n' ' ')] close: [$(printf '%s' "$ADD_SKILL_CLOSE" | tr '\n' ' ')])"
+dupadd="$(printf '%s\n' "$ADD_SKILL_IDS" | sed '/^$/d' | uniq -d | head -1)"
+[ -z "$dupadd" ] || fail "plc-add id '$dupadd' appears more than once in $SKILL (ids must be unique)"
+ADD_MAN_IDS="$(sed -n 's/^# plc-add:[[:space:]]*\([^[:space:]]*\).*$/\1/p' "$MANIFEST" | sort)"
+for _id in $ADD_SKILL_IDS; do
+  printf '%s\n' "$ADD_MAN_IDS" | $GREP -qxF -- "$_id" \
+    || fail "undeclared plc-add region '$_id' in $SKILL -- add a '# plc-add: $_id -- <reason>' line to $MANIFEST"
+done
+for _id in $ADD_MAN_IDS; do
+  printf '%s\n' "$ADD_SKILL_IDS" | $GREP -qxF -- "$_id" \
+    || fail "manifest declares plc-add '$_id' but $SKILL has no such region (declaration with no marker)"
 done
 
 # ---- whole-file reconstruction -----------------------------------------------------------------
@@ -159,7 +183,14 @@ done
 # line verbatim. Linear pointer search (few rows). Block content is emitted directly and never
 # re-matched, so a block line that happens to equal a pointer cannot trigger a nested splice.
 : > "$WORK/recon"
+in_add=0
 while IFS= read -r line || [ -n "$line" ]; do
+  # plc-add region: both marker lines and everything between are skipped entirely.
+  if [ "$in_add" = 1 ]; then
+    case "$line" in "<!-- /plc-add:"*" -->") in_add=0 ;; esac
+    continue
+  fi
+  case "$line" in "<!-- plc-add:"*" -->") in_add=1; continue ;; esac
   j=0; matched=-1
   while [ "$j" -lt "${#PTRS[@]}" ]; do
     if [ "$line" = "${PTRS[$j]}" ]; then matched="$j"; break; fi

@@ -137,7 +137,12 @@ Use CONTEXT.md vocabulary in the framing. If the framing requires a term not in 
 
 ## Step 2 — Dispatch parallel research agents
 
-For every question, **dispatch parallel research agents** that survey reference products before you draft an answer. Use the `Agent` tool with `subagent_type: "general-purpose"` and `run_in_background: false` (or true if you have other independent work).
+**First, consult the references-log — only when the `references-log:` key is armed** (it is user-global, in `~/.claude/CLAUDE.md`; unset or `off` → skip this whole paragraph and go straight to the web survey below, which is the adopter default). The references-log is a store of already-analysed external material — repos, papers, talks, screenshots — each carrying a prior take. The question may already be answered there, at an angle a fresh web survey would miss, and at no dispatch cost. This is the READ complement to §"Reference-share capture": that one WRITES new references back after the research; this one LOOKS there first.
+
+1. **Search it.** `grep -niE '<concept keywords>'` over the configured log's title / `Tags` / ID lines. When a search is being used as evidence — above all to conclude that *nothing* relevant is there — run it with a real `grep`, not a wrapper that can silently truncate output, or an absent result may just be a cut-off one. Read the take / actionables / related links on the hits.
+2. **Judge sufficiency, out loud and honestly.** If the log settles the question — or the angle you need — use it and **narrow or skip** the web survey, saying which hits you leaned on. If it is absent, thin, or missing an angle, go to the web survey below **and name the angle the log did not cover**, so the dispatch aims at the gap instead of re-running what the log already holds.
+
+Then, for whatever the references-log did not already settle, **dispatch parallel research agents** that survey reference products before you draft an answer. Use the `Agent` tool with `subagent_type: "general-purpose"` and `run_in_background: false` (or true if you have other independent work).
 
 Two-tier survey is mandatory for any UX or design-pattern question:
 

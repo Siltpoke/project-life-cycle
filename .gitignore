@@ -33,6 +33,12 @@ __pycache__/
 # stores the generated artifact. The code that builds it (scripts/spine/) IS tracked.
 /docs/spine/journal-index.json
 
+# The card store's advisory concurrency lock (fcntl.flock target). A 0-byte
+# transient sentinel created on demand by cards._index_lock in the store root; it is
+# not a card and consumers ignore it, so committing it would only churn the card
+# store. The test stores live under pytest tmp_path and never reach git.
+/docs/spine/cards/index.lock
+
 # The side-discovery queue — working state, and the one thing
 # in a phase that is deliberately NOT durable. Lines move from `untriaged` to a landing while a
 # phase runs; what becomes permanent is the phase's OUTCOME, written into the journal at close, and
@@ -136,3 +142,6 @@ __pycache__/
 docs/superpowers/skill-diet/golden-set/
 # skill-diet judge raw = frozen agent answers + judge replies, owner-local, never committed
 docs/superpowers/skill-diet/judge-raw/
+
+# superpowers SDD scratch workspace (ledger/briefs/reports) -- never tracked
+.superpowers/

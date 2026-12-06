@@ -1,0 +1,5 @@
+{
+  "valid": false,
+  "rule": "feature-deps-acyclic",
+  "why": "F1 depends on F2 and F2 depends on F1."
+}

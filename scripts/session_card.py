@@ -150,10 +150,30 @@ def classify_save_state(*, has_handoff, anchor, rec, files, anchor_absent_cause=
     }
 
 
-def gather_git_facts(run):
+def _default_remote_branch(run) -> str:
+    """The remote's default branch name, resolved once. Order: origin/HEAD symbolic ref,
+    then origin/main exists, then origin/master exists, then `main` (today's behavior).
+    Every probe is best-effort: a runner that raises or answers empty falls to the next step."""
+    def _try(args):
+        try:
+            return (run(args) or "").strip()
+        except Exception:
+            return ""
+    head = _try(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    if head:
+        return head[len("origin/"):] if head.startswith("origin/") else head
+    for name in ("main", "master"):
+        if _try(["rev-parse", "--verify", "--quiet", "origin/" + name]):
+            return name
+    return "main"
+
+
+def gather_git_facts(run, default_branch=None):
+    if default_branch is None:
+        default_branch = _default_remote_branch(run)
     branch = run(["rev-parse", "--abbrev-ref", "HEAD"]).strip()
     clean = run(["status", "--porcelain"]).strip() == ""
-    raw = run(["log", "origin/main", "--oneline", "-8", "--pretty=%s"])
+    raw = run(["log", "origin/" + default_branch, "--oneline", "-8", "--pretty=%s"])
     merges = [
         {"pr": pr_of(s), "subject": s}
         for s in (ln.strip() for ln in raw.split("\n"))
@@ -169,10 +189,42 @@ def gather_git_facts(run):
     # clone, or a default branch not named `main` (an assumption this call
     # inherits from `log origin/main` above rather than introducing).
     try:
-        head_sha = run(["rev-parse", "origin/main"]).strip() or None
+        head_sha = run(["rev-parse", "origin/" + default_branch]).strip() or None
     except Exception:
         head_sha = None
     return {"branch": branch, "clean": clean, "merges": merges, "head_sha": head_sha}
+
+
+_NEXT_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?next(?:\*\*)?\s*:(?:\*\*)?\s*(.+?)\s*$", re.I)
+_NOT_RETRY_HEAD = re.compile(r"^##\s+what not to retry\b", re.I)
+_CURATED_MAX = 240
+
+
+def parse_resume_curated(md: str) -> dict:
+    """The two curated lines `parse_newest_checkpoint` drops: the next step and the body of
+    `## What NOT to retry`. Independent of the anchor path -- it only reads, it never selects a
+    block. Absent -> None for that key (the card omits the line, never prints an empty one)."""
+    lines = (md or "").split("\n")
+    nxt = None
+    for l in lines:
+        m = _NEXT_LINE.match(l)
+        if m:
+            nxt = m.group(1).strip() or None
+            if nxt:
+                break
+    items: list[str] = []
+    start = next((i for i, l in enumerate(lines) if _NOT_RETRY_HEAD.match(l)), -1)
+    if start != -1:
+        for l in lines[start + 1:]:
+            if l.startswith("## "):
+                break
+            t = re.sub(r"^\s*[-*]\s*", "", l).strip()
+            if t:
+                items.append(t)
+    nr = " · ".join(items) or None
+    if nr and len(nr) > _CURATED_MAX:
+        nr = nr[:_CURATED_MAX - 1].rstrip() + "…"
+    return {"next": nxt, "not_retry": nr}
 
 
 def parse_newest_checkpoint(md: str):
@@ -324,6 +376,17 @@ _G_DONE = "✅"                       # ✅
 _G_DOING = ("▶", "◐")          # ▶ current · ◐ partial
 _G_PLANNED = "☐"                    # ☐
 _LEGEND_GLYPHS = (_G_DONE, "▶", "◐", _G_PLANNED, "⏸", "✗")  # + ⏸ ✗
+
+
+def _doing_entry(name: str, cells: list, declared: int = 4) -> dict:
+    """A `doing` entry: {name, what, weight, eta}. what/weight/eta are read with the same
+    right-anchored recovery `_table_dicts` applies (stray pipes rejoin into `what`); a row whose
+    shape cannot be read as four columns keeps its name and blanks the rest, never guessed."""
+    what = weight = eta = ""
+    if declared == 4 and len(cells) >= 4:
+        what = "|".join(cells[1:-2]).strip() if len(cells) > 4 else cells[1].strip()
+        weight, eta = cells[-2].strip(), cells[-1].strip()
+    return {"name": name, "what": what, "weight": weight, "eta": eta}
 
 
 def _clean_cell(text: str) -> str:
@@ -611,7 +674,116 @@ def _cross_read(mainline_done: list[str], current: str | None) -> tuple[list[str
     return conflicts, skipped
 
 
+# Whole-line only, and only in the document HEAD (before the first `## `): a mention of the
+# string in prose / a backtick span / a table cell is NOT a marker. Only `2` has a v2 reader;
+# any other number (1, 3, ...) falls to the format-1 reader silently.
+_FORMAT_MARKER = re.compile(r"^<!--\s*roadmap-format:\s*(\d+)\s*-->\s*$")
+_FEATURE_HEAD = re.compile(r"^## \U0001f332\s+(F\d+)\s+(.*?)\s*—\s*(.*)$")
+_FEATURE_META = re.compile(r"<!--\s*id:\s*(.*?)\s*;\s*deps:(.*?)-->")
+_STATION_ID = re.compile(
+    r"^(?:(?:" + "|".join(re.escape(g) for g in _LEGEND_GLYPHS) + r")\s*)?[*_`\s]*"
+    r"(F\d+\.\d+)(?!\w|\.\d)")
+
+
+def _head_marker(lines: list[str]) -> tuple[int | None, int | None]:
+    """(version, line index) of the whole-line format marker in the doc head, else (None, None)."""
+    head_end = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
+    for i, l in enumerate(lines[:head_end]):
+        m = _FORMAT_MARKER.match(l.strip())
+        if m:
+            return int(m.group(1)), i
+    return None, None
+
+
+def _with_station_id(row: dict) -> dict:
+    """Format-2 row: the `F1.1` name prefix is ALSO parsed out to `id`; `name` keeps it."""
+    m = _STATION_ID.match(row["name"])
+    return {"id": m.group(1) if m else "", **row}
+
+
+def _parse_roadmap_v2(md: str, facts: dict | None) -> dict:
+    """Format 2: a feature layer of `## 🌲 F<n> <name> — <goal>` sections, each
+    holding its own `### 🛣` / `### 🗂` mini-tables. Reuses the format-1 reader for every
+    table: each feature is parsed as a tiny format-1 doc, and the union of all features'
+    rows is parsed as one doc so doing / mainline_done / has_signal derive over the repo
+    exactly as they do today."""
+    lines = md.split("\n")
+    out_lines: list[str] = []          # md minus the feature sections and the marker
+    _, marker_i = _head_marker(lines)
+    malformed = 0                      # `## 🌲` headings that fail _FEATURE_HEAD
+    sections: list[tuple[re.Match, list[str]]] = []
+    i = 0
+    while i < len(lines):
+        m = _FEATURE_HEAD.match(lines[i])
+        if not m:
+            if lines[i].startswith("## \U0001f332"):
+                malformed += 1
+            out_lines.append("" if i == marker_i else lines[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].startswith("## "):
+            j += 1
+        sections.append((m, lines[i + 1:j]))
+        i = j
+
+    def _tbl(body: str) -> list[str]:
+        block: list[str] = []
+        for l in body.split("\n"):
+            if l.strip().startswith("|"):
+                block.append(l)
+            elif block:
+                break
+        return block
+
+    features, union_main, union_back = [], [], []
+    sub_unreadable = 0
+    for m, body in sections:
+        text = "\n".join(body)
+        meta = _FEATURE_META.search(text)
+        fid = meta.group(1).strip() if meta else m.group(1)
+        deps = [] if not meta else [
+            d.strip() for d in meta.group(2).split(",") if d.strip() and d.strip() != "—"]
+        main_t = _tbl(_section(text, "### \U0001f6e3", "### "))
+        back_t = _tbl(_section(text, "### \U0001f5c2", "### "))
+        sub = _parse_roadmap_v1("## \U0001f6e3\n" + "\n".join(main_t)
+                                + "\n## \U0001f5c2\n" + "\n".join(back_t), facts)
+        sub_unreadable += sub["unreadable_rows"]
+        features.append({
+            "id": fid, "name": m.group(2), "goal": m.group(3), "deps": deps,
+            "doing": sub["doing"], "mainline_done": sub["mainline_done"],
+            "mainline": [_with_station_id(r) for r in sub["mainline"]],
+            "backlog": [_with_station_id(r) for r in sub["backlog"]],
+        })
+        # keep ONE header+separator (first table seen), then only data rows
+        union_main += main_t if not union_main else main_t[2:]
+        union_back += back_t if not union_back else back_t[2:]
+
+    synth = "\n".join(out_lines) + "\n## \U0001f6e3\n" + "\n".join(union_main) \
+        + "\n## \U0001f5c2\n" + "\n".join(union_back) + "\n"
+    rm = _parse_roadmap_v1(synth, facts)
+    # Row LISTS come from the per-feature parses (each judged at its own width), never from the
+    # union doc, which keeps only the first table's header and would over-split a wider one.
+    rm["mainline"] = [r for f in features for r in f["mainline"]]
+    rm["backlog"] = [r for f in features for r in f["backlog"]]
+    rm["doing"] = [d for f in features for d in f["doing"]]
+    rm["mainline_done"] = [d for f in features for d in f["mainline_done"]]
+    rm["unreadable_rows"] = sub_unreadable + malformed
+    rm["format_version"] = 2
+    rm["features"] = features
+    return rm
+
+
 def parse_roadmap(md: str, facts: dict | None = None) -> dict:
+    """Dispatch on `<!-- roadmap-format: N -->`. Absent = format 1, which runs the
+    pre-existing reader byte-for-byte and gains NO new key (a fingerprint test pins it)."""
+    ver, _ = _head_marker(md.split("\n"))
+    if ver == 2:
+        return _parse_roadmap_v2(md, facts)
+    return _parse_roadmap_v1(md, facts)
+
+
+def _parse_roadmap_v1(md: str, facts: dict | None = None) -> dict:
     """Fact-gatherer for docs/ROADMAP.md's fisheye view.
 
     Parses by emoji prefix + positional structure only — never by matching
@@ -735,7 +907,7 @@ def parse_roadmap(md: str, facts: dict | None = None) -> dict:
     # `_milestone_table_rows` applies to its status cell.
     facts = facts if facts is not None else {"blocks": {}, "active": [], "closed": {},
                                              "available": False, "why": "not supplied"}
-    doing: list[str] = []
+    doing: list[dict] = []
     mainline_done: list[str] = []
     future_rows: list[list[str]] = []
     # Rows whose state cannot be read honestly. Counted, never guessed —
@@ -779,7 +951,7 @@ def parse_roadmap(md: str, facts: dict | None = None) -> dict:
                 mainline_done.append(cleaned)
                 continue
             if st["state"] == "doing":
-                doing.append(cleaned)
+                doing.append(_doing_entry(cleaned, cells, mainline_declared))
                 continue
             if st["state"] == "unknown":
                 # The deriver could not run. Not future, not done — undecidable, which this
@@ -835,7 +1007,7 @@ def parse_roadmap(md: str, facts: dict | None = None) -> dict:
         # list check, so `[""]` renders a blank focal row instead of dropping
         # the segment. Named here rather than left to the renderer to survive.
         if name:
-            doing.append(name)
+            doing.append(_doing_entry(name, cells, mainline_declared))
 
     # The focal station is rendered as its own band, so it must not ALSO appear
     # in the Future table.
@@ -885,14 +1057,15 @@ def parse_roadmap(md: str, facts: dict | None = None) -> dict:
     trows = _milestone_table_rows(md)
     if trows:
         t_done = [name for g, name, _ in trows if g == _G_DONE]
-        t_doing = [name for g, name, _ in trows if g in _G_DOING]
+        t_doing = [{"name": name, "what": what, "weight": "", "eta": ""}
+                   for g, name, what in trows if g in _G_DOING]
         t_mainline = [
             {"name": name, "what": what, "weight": "", "eta": ""}
             for g, name, what in trows if g == _G_PLANNED
         ]
         return {
             "vision": _first_prose_paragraph(md),
-            "current": t_doing[0] if t_doing else None,
+            "current": t_doing[0]["name"] if t_doing else None,
             "done": t_done, "doing": t_doing,
             # Empty on purpose, not unset: this layout's `done` is ALREADY
             # station-level, so the same rows in both fields would be the
@@ -959,7 +1132,7 @@ def read_digest(root: Path, runner=_run_resume) -> dict | None:
     }
 
 
-def _files_of_pr(run, pr: int) -> list[str]:
+def _files_of_pr(run, pr: int, default_branch: str = "main") -> list[str]:
     """Look up which files a PR's merge touched, to classify code- vs doc-only.
     Best-effort: any shell failure (shallow log, no matching sha, no remote,
     caller-supplied `run` that only stubs the commands it cares about) degrades
@@ -967,7 +1140,7 @@ def _files_of_pr(run, pr: int) -> list[str]:
     gather_card_facts) must never crash the card over a file-list lookup.
     """
     try:
-        sha = find_merge_sha(run(["log", "origin/main", "--oneline", "-40"]), pr)
+        sha = find_merge_sha(run(["log", "origin/" + default_branch, "--oneline", "-40"]), pr)
         if not sha:
             return []
         return [f for f in run(["show", "--name-only", "--pretty=format:", sha]).split("\n") if f.strip()]
@@ -1083,12 +1256,13 @@ def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=No
     stays on disk (it is gitignored, in no ref). The default `False` keeps every non-bare adopter
     and every existing test on the untouched filesystem path.
     """
-    git = gather_git_facts(run)
+    default_branch = _default_remote_branch(run)
+    git = gather_git_facts(run, default_branch)
 
     def _read_tracked(names):
         if bare:
             for name in names:
-                out = run(["show", "origin/main:%s" % name])
+                out = run(["show", "origin/%s:%s" % (default_branch, name)])
                 if out and out.strip():
                     return out
             return ""
@@ -1150,7 +1324,7 @@ def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=No
                       "exit_code": 0, "has_code": None}
     else:
         if anchor is not None and run_git is not None:
-            rec = hr.reconcile(anchor, run_git, refresh=refresh)
+            rec = hr.reconcile(anchor, run_git, refresh=refresh, default_branch=default_branch)
             files = hr.files_changed(run_git, rec.upstream_range)
         if anchor is not None and run_git is None:
             save_state = _unverified_state(
@@ -1172,8 +1346,10 @@ def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=No
     # card can disagree about whether a source was present.
     ci = read_ci_status(root, git["head_sha"], now=now)
     return {
+        "resume_curated": parse_resume_curated(resume_md),
         "git": git, "status": status, "checkpoint": checkpoint,
         "digest": digest, "save_state": save_state, "roadmap": roadmap, "ci": ci,
+        "default_branch": default_branch,
         "sources_present": {
             "status": bool(status["wip"] or status["locked_next"]),
             "resume": checkpoint is not None,
@@ -1254,7 +1430,86 @@ def _render_ci_block(ci, head_sha) -> list[str]:
     ]
 
 
-def render_facts_text(f: dict) -> str:
+def _feature_is_done(ft: dict) -> bool:
+    """The third clause is load-bearing: an empty / backlog-only /
+    malformed feature has nothing finished, and must not unblock its dependents."""
+    return (len(ft["mainline"]) == 0 and not ft["doing"]
+            and len(ft["mainline_done"]) > 0)
+
+
+def _feature_flow(features: list[dict]) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """Single pass, no recursion. A dangling dep is simply not in
+    done_set (blocks); a cycle's members never enter done_set (stay blocked) -- so the
+    card cannot crash or loop even where the acyclic invariant never ran."""
+    done_set = {ft["id"] for ft in features if _feature_is_done(ft)}
+    ready: list[str] = []
+    blocked: list[tuple[str, list[str]]] = []
+    for ft in features:
+        if ft["id"] in done_set:
+            continue
+        unmet = [d for d in ft["deps"] if d not in done_set]
+        if unmet:
+            blocked.append((ft["id"], unmet))
+        else:
+            ready.append(ft["id"])
+    return ready, blocked
+
+
+def _render_feature_flow(features: list[dict]) -> list[str]:
+    """`feature-flow:` only when some feature declares deps (no deps => nothing emitted)."""
+    if not any(ft["deps"] for ft in features):
+        return []
+    ready, blocked = _feature_flow(features)
+    out = ["  feature-flow:", "    ready: " + (", ".join(ready) if ready else "—")]
+    if blocked:
+        out.append("    blocked: " + ", ".join(
+            "{} (needs {})".format(i, ", ".join(u)) for i, u in blocked))
+    return out
+
+
+def _render_features_block(features: list[dict]) -> list[str]:
+    """The `FEATURES:` block: one group per feature, its goal, then its mainline + backlog rows."""
+    out = ["  FEATURES:"]
+    for ft in features:
+        out.append("    {} | {} | {}".format(ft["id"], ft["name"], ft["goal"])
+                   + (f" | deps: {', '.join(ft['deps'])}" if ft["deps"] else ""))
+        for band in ("doing", "mainline_done"):
+            if ft.get(band):
+                out.append(f"      {band} ({len(ft[band])}):")
+                out += [f"        - {n['name'] if isinstance(n, dict) else n}" for n in ft[band]]
+        for band in ("mainline", "backlog"):
+            if ft[band]:
+                out.append(f"      {band} ({len(ft[band])}):")
+                out += [f"        - {r['name']} | {r['what']} | {r['weight']} | {r['eta']}"
+                        for r in ft[band]]
+    out += _render_feature_flow(features)
+    return out
+
+
+# The facts blob is the card's INPUT, and the wrapper `exec`s this script so the whole
+# blob crosses into the caller's context. The card contract (commands/catchup.md) already tells
+# the renderer to collapse `done` to one line and to carry a ONE-LINE `what` per row — yet the
+# blob emitted the full ROADMAP narrative per entry. Measured: one backlog `what` was
+# 11,369 chars, a 92-row roadmap produced an ~85 KB blob, and a single /catchup ate ~30% of a
+# session. So the bytes are bounded HERE, at emission, not left to the renderer to drop after
+# they have already been paid for. `--full` restores the verbatim blob for when the narrative is
+# the thing you actually want. Only the four narrative fields are capped; headers, counts, ids,
+# weight/eta, and every structural line are untouched, so the parser/contract is unchanged.
+_CAP_CURRENT = 240
+_CAP_WHAT = 140
+_CAP_DONE = 100
+
+
+def _cap(s, limit, full):
+    """Truncate a narrative field to `limit` chars with a visible, self-describing marker,
+    unless `full`. None and already-short strings pass through untouched — so any fixture under
+    the cap renders byte-identical to before (the existing render tests depend on this)."""
+    if full or not isinstance(s, str) or len(s) <= limit:
+        return s
+    return s[:limit].rstrip() + " … [+%d chars · /catchup --full]" % (len(s) - limit)
+
+
+def render_facts_text(f: dict, full: bool = False) -> str:
     cp, ss, dg = f["checkpoint"], f["save_state"], f["digest"]
     # The ANCHOR block. One call produces both comparisons, so `fresh` can never be
     # printed without the `checkout` row beside it: that is held structurally rather than by
@@ -1325,6 +1580,7 @@ def render_facts_text(f: dict) -> str:
             *[f"  task: {t}" for t in dg["tasks"][:6]],
             f"  files: {', '.join(dg['files'][:8])}" if dg["files"] else "",
         ]
+    rc = f.get("resume_curated") or {}
     out += [
         f"SAVE-STATE: {ss['tier']}",
         # In a bare repo the local HEAD never advances, so its distance from the upstream is
@@ -1333,11 +1589,15 @@ def render_facts_text(f: dict) -> str:
         # and not "clean start" (a handoff exists). The anchor COMPARISON rows (checkout/upstream/
         # remote) are empty by construction; the saved-anchor header line still renders from the
         # handoff, which is honest -- it is the snapshot you saved, not a comparison verdict.
-        *(["  bare repo -- card read tracked docs (ROADMAP/STATUS) from origin/main; local HEAD "
-           "is structurally behind the upstream and that is not something to act on"]
+        *(["  bare repo -- card read tracked docs (ROADMAP/STATUS) from origin/%s; local HEAD "
+           "is structurally behind the upstream and that is not something to act on"
+           % f.get("default_branch", "main")]
           if ss["tier"] == "bare" else []),
         *_anchor_rows(),
         *_unverified_rows(),
+        # Two curated lines from RESUME.md, omitted when absent. Not the full body.
+        *([f"  next-step: {rc['next']}"] if rc.get("next") else []),
+        *([f"  not-retry: {rc['not_retry']}"] if rc.get("not_retry") else []),
         f"LOCKED-NEXT: {' · '.join(f['status']['locked_next'])}" if f["status"]["locked_next"] else "",
     ]
     rm = f.get("roadmap")
@@ -1345,14 +1605,17 @@ def render_facts_text(f: dict) -> str:
         out += [
             "ROADMAP:",
             f"  vision: {rm['vision']}" if rm["vision"] else "",
-            f"  current: {rm['current']}" if rm["current"] else "",
+            f"  current: {_cap(rm['current'], _CAP_CURRENT, full)}" if rm["current"] else "",
             f"  done: {len(rm['done'])} items" if rm["done"] else "",
-            f"  doing: {', '.join(rm['doing'])}" if rm["doing"] else "",
+            f"  doing: {', '.join(d['name'] for d in rm['doing'])}" if rm["doing"] else "",
+            # The focal row's one-line `what`, ADDED beside (never inside) the `doing:`
+            # line so that line's bytes are unchanged. Omitted when empty.
+            f"  doing-what: {rm['doing'][0]['what']}" if rm["doing"] and rm["doing"][0]["what"] else "",
             # Its own band, in the same per-row shape the Future band uses. The
             # bytes are not new: these rows used to print under `mainline:`,
             # where the card read them as work still ahead.
             *([f"  mainline-done ({len(rm['mainline_done'])}):", *[
-                f"    - {n}" for n in rm["mainline_done"]
+                f"    - {_cap(n, _CAP_DONE, full)}" for n in rm["mainline_done"]
             ]] if rm.get("mainline_done") else []),
             # Counted, and printed even at 0 — the same rule the unreadable and
             # skipped counts follow. Before finished rows got their own band, the Future band could not
@@ -1360,11 +1623,11 @@ def render_facts_text(f: dict) -> str:
             # roadmap"; now it can be empty legitimately, and an absent line
             # would be indistinguishable from "not computed".
             *([f"  mainline ({len(rm['mainline'])}):", *[
-                f"    - {m['name']} | {m['what']} | {m['weight']} | {m['eta']}"
+                f"    - {m['name']} | {_cap(m['what'], _CAP_WHAT, full)} | {m['weight']} | {m['eta']}"
                 for m in rm["mainline"]
             ]]),
             *([f"  backlog ({len(rm['backlog'])}):", *[
-                f"    - {b['name']} | {b['what']} | {b['weight']} | {b['eta']}"
+                f"    - {b['name']} | {_cap(b['what'], _CAP_WHAT, full)} | {b['weight']} | {b['eta']}"
                 for b in rm["backlog"]
             ]] if rm["backlog"] else []),
             # Printed only when non-zero — but the parser computes it always,
@@ -1372,6 +1635,9 @@ def render_facts_text(f: dict) -> str:
             # reported instead of leaving the card silently short. The
             # renderer is told to surface this line; it is not decoration.
             f"  unreadable-rows: {rm['unreadable_rows']}" if rm.get("unreadable_rows") else "",
+            # format-2 only. `features` exists ONLY on the format-2 branch, so a
+            # format-1 blob never reaches this and stays byte-identical.
+            *(_render_features_block(rm["features"]) if rm.get("features") else []),
             # An OBSERVATION, never a verdict — the renderer is told to phrase it
             # that way. A retrospective mention ("the way we did Verify-gate")
             # trips this legitimately, and a false alarm is only affordable when
@@ -1429,14 +1695,20 @@ def main(argv=None) -> int:
     # surface a user has, while being fully implemented and tested one layer down.
     args = list(sys.argv[1:] if argv is None else argv)
     refresh = False
+    full = False
     for a in args:
         if a == "--refresh":
             refresh = True
+        elif a == "--full":
+            # Opt back into the verbatim ROADMAP narrative. The default caps the four
+            # narrative fields so a single /catchup cannot eat a chunk of the caller's context;
+            # --full is the escape hatch for when the full entry text is what you came for.
+            full = True
         else:
             # Refused, not ignored. A silently-dropped flag is a request the user believes was
             # honoured, and here it would mean a confident offline card where a live check was
             # asked for.
-            print("session_card: unknown argument %r (known: --refresh)" % a, file=sys.stderr)
+            print("session_card: unknown argument %r (known: --refresh, --full)" % a, file=sys.stderr)
             return 2
 
     def _run(args):
@@ -1455,7 +1727,7 @@ def main(argv=None) -> int:
         # -- fail-closed and honest, and completely non-functional. That is exactly what shipped
         # for one commit, and only running the real command found it.
         facts = gather_card_facts(_P.cwd(), _run, run_git=hr.run_git, refresh=refresh, bare=bare)
-        print(render_facts_text(facts))
+        print(render_facts_text(facts, full=full))
     except Exception as exc:
         # STILL never a traceback -- but no longer exit 0. Nothing was printed, so returning 0
         # would report a verified-clean run for a card that does not exist. "Never crash" was

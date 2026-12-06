@@ -451,6 +451,31 @@ def test_gather_bare_save_state_is_bare_not_code_behind(tmp_path):
     assert "SAVE-STATE: bare" in sc.render_facts_text(facts)
 
 
+def test_gather_bare_gloss_names_resolved_default_branch(tmp_path):
+    """On a bare master-named repo the bare gloss must name origin/master, not origin/main.
+
+    POSITIVE CONTROL: the `from origin/main not in blob` assertion turns red if the gloss ever
+    re-hardcodes the branch name in the rendered string.
+    """
+    (tmp_path / "RESUME.md").write_text(
+        "## ⏳ CURRENT — 2026-11-19 — x\n"
+        "> snapshot: HEAD %s · master · 2026-11-19T10:00:00Z\n#1\n" % SA)
+    run = _fake_run({
+        "symbolic-ref --short refs/remotes/origin/HEAD": "origin/master\n",
+        "rev-parse --abbrev-ref HEAD": "master\n", "status --porcelain": "",
+        "log origin/master --oneline -8 --pretty=%s": "\n",
+        "show origin/master:docs/ROADMAP.md": "", "show origin/master:ROADMAP.md": "",
+        "show origin/master:docs/STATUS.md": "", "show origin/master:STATUS.md": "",
+    })
+    run_git = _fake_run_git({**_in_git()})
+    facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False},
+                                 run_git=run_git, bare=True)
+    assert facts["default_branch"] == "master"
+    blob = sc.render_facts_text(facts)
+    assert "from origin/master" in blob
+    assert "from origin/main" not in blob
+
+
 def test_gather_bare_without_handoff_stays_no_handoff(tmp_path):
     # the bare tier replaces only the upstream-comparison tiers; a real absence still wins.
     run = _fake_run({
@@ -577,7 +602,7 @@ def test_parse_roadmap_doing_is_the_arrow_led_mainline_row():
     rows carry their status mid-cell rather than in front. The fixture's 🔄
     prose names a DIFFERENT thing on purpose, so the old reader cannot satisfy
     this assertion by coincidence."""
-    assert sc.parse_roadmap(_ROADMAP_MD)["doing"] == ["focal row wiring"]
+    assert _dn(sc.parse_roadmap(_ROADMAP_MD)["doing"]) == ["focal row wiring"]
 
 
 def test_parse_roadmap_doing_ignores_the_prose_section():
@@ -629,7 +654,7 @@ def test_parse_roadmap_doing_accepts_the_partial_glyph():
         "|---|---|---|---|\n"
         "| ◐ **half done** | keep going | \U0001f7e2 light | ~1 session |\n"
     )
-    assert sc.parse_roadmap(md)["doing"] == ["half done"]
+    assert _dn(sc.parse_roadmap(md)["doing"]) == ["half done"]
 
 
 def test_parse_roadmap_doing_name_strips_interior_markup():
@@ -642,7 +667,7 @@ def test_parse_roadmap_doing_name_strips_interior_markup():
         "|---|---|---|---|\n"
         "| ▶ **`p9`** `session_card.py` rework | fix it | \U0001f7e2 light | ~1 session |\n"
     )
-    name = sc.parse_roadmap(md)["doing"][0]
+    name = sc.parse_roadmap(md)["doing"][0]["name"]
     assert "`" not in name
     assert "*" not in name
     assert name == "p9 session_card.py rework"
@@ -673,7 +698,7 @@ def test_parse_roadmap_doing_survives_an_unescaped_pipe_in_the_row():
         "| ▶ **wide row** | uses `grep -E 'a|b'` here | \U0001f7e2 light | ~1 session |\n"
     )
     r = sc.parse_roadmap(md)
-    assert r["doing"] == ["wide row"]
+    assert _dn(r["doing"]) == ["wide row"]
     # and the row is still not double-counted as Future, even though _table_dicts
     # would have dropped it for being 5 cells wide
     assert r["mainline"] == []
@@ -694,10 +719,10 @@ def test_parse_roadmap_doing_glyph_may_be_wrapped_in_markup():
         "| Gamma | g | \U0001f7e2 light | ~1 session |\n"
     )
     r = sc.parse_roadmap(md)
-    assert r["doing"] == ["Beta", "Zeta"]
+    assert _dn(r["doing"]) == ["Beta", "Zeta"]
     assert [row["name"] for row in r["mainline"]] == ["Gamma"]
     # the glyph must not survive into any rendered name, in either band
-    assert all("▶" not in n for n in r["doing"])
+    assert all("▶" not in n for n in _dn(r["doing"]))
     assert all("▶" not in row["name"] for row in r["mainline"])
 
 
@@ -967,6 +992,94 @@ def test_render_backlog_carries_what_weight_eta():
     assert "  - Widget | do widget things | Med | ~3 days" in blob
 
 
+# ── narrative fields are capped in the blob, --full restores them ──────
+# The facts blob is the card's INPUT and the wrapper execs this script, so the whole blob
+# crosses into the caller's context. The card contract already says collapse `done` and carry
+# a one-line `what`; these tests pin that the bytes are now bounded at EMISSION, and that
+# --full is the escape hatch. Measured motivation: one real backlog `what` was 11,369 chars.
+_CAP_MARK = "/catchup --full"
+
+
+def _cap_facts(rm):
+    return {
+        "git": {"branch": "feat/x", "clean": True, "merges": []},
+        "status": {"wip": "", "locked_next": []},
+        "checkpoint": None,
+        "digest": None,
+        "save_state": {"tier": "unknown", "unrecorded": [], "code_count": 0},
+        "roadmap": rm,
+        "sources_present": {"status": False, "resume": False, "digest": False, "roadmap": True},
+    }
+
+
+def test_cap_long_what_capped_by_default_with_marker():
+    long_what = "x" * 500
+    rm = {"vision": None, "current": None, "done": [], "doing": [],
+          "mainline": [{"name": "Alpha", "what": long_what, "weight": "Med", "eta": "~1 session"}],
+          "backlog": []}
+    blob = sc.render_facts_text(_cap_facts(rm))
+    line = next(l for l in blob.split("\n") if l.strip().startswith("- Alpha"))
+    assert _CAP_MARK in line                 # the reader is told how to get the rest
+    assert long_what not in blob              # the 500 chars never entered context
+    assert line.endswith("| Med | ~1 session")  # weight/eta survive the cap, in place
+    assert len(line) < 260                    # bounded regardless of source length
+
+
+def test_cap_full_flag_restores_verbatim_with_no_marker():
+    long_what = "y" * 500
+    rm = {"vision": None, "current": None, "done": [], "doing": [],
+          "mainline": [{"name": "Alpha", "what": long_what, "weight": "Med", "eta": "~1 session"}],
+          "backlog": []}
+    blob = sc.render_facts_text(_cap_facts(rm), full=True)
+    assert long_what in blob
+    assert _CAP_MARK not in blob
+
+
+def test_cap_short_content_renders_byte_identical_with_and_without_full():
+    # A fixture under every cap must be unchanged by truncation — this is what keeps the
+    # earlier render tests (short synthetic fixtures) valid under the new default.
+    rm = {"vision": None, "current": "a short current line", "done": [], "doing": [],
+          "mainline": [{"name": "Alpha", "what": "finish it", "weight": "Med", "eta": "~1 session"}],
+          "backlog": [{"name": "Widget", "what": "do widget things", "weight": "Med", "eta": "~3 days"}]}
+    default = sc.render_facts_text(_cap_facts(rm))
+    full = sc.render_facts_text(_cap_facts(rm), full=True)
+    assert default == full
+    assert _CAP_MARK not in default
+
+
+def test_cap_current_and_mainline_done_are_capped_too():
+    rm = {"vision": None, "current": "C" * 600, "done": ["theme"], "doing": [],
+          "mainline": [], "mainline_done": ["D" * 400], "backlog": []}
+    blob = sc.render_facts_text(_cap_facts(rm))
+    assert "C" * 600 not in blob and "D" * 400 not in blob
+    assert blob.count(_CAP_MARK) == 2        # the current line + the one done row
+    full = sc.render_facts_text(_cap_facts(rm), full=True)
+    assert "C" * 600 in full and "D" * 400 in full
+
+
+def test_cap_main_threads_full_end_to_end(monkeypatch, capsys):
+    """--full must reach render_facts_text through main(), not just be parsed and dropped."""
+    long_what = "z" * 500
+    rm = {"vision": None, "current": None, "done": [], "doing": [],
+          "mainline": [{"name": "Alpha", "what": long_what, "weight": "Med", "eta": "~1 session"}],
+          "backlog": []}
+
+    def spy(root, run, resume_runner=None, now=None, run_git=None, refresh=False, bare=False):
+        f = _cap_facts(rm)
+        f["save_state"] = _SS_CLEAN
+        return f
+
+    monkeypatch.setattr(sc, "gather_card_facts", spy)
+
+    assert sc.main([]) == 0
+    capped = capsys.readouterr().out
+    assert _CAP_MARK in capped and long_what not in capped
+
+    assert sc.main(["--full"]) == 0           # a known flag, not refused
+    verbatim = capsys.readouterr().out
+    assert long_what in verbatim and _CAP_MARK not in verbatim
+
+
 # ── Milestones-table ROADMAP layout ──────────────────────────────────
 # PLC's own references/roadmap.md §"Required structure" MANDATES this layout;
 # parse_roadmap must read it too, not only the emoji-fisheye layout above.
@@ -998,7 +1111,7 @@ _ROADMAP_TABLE_MD = (
 
 def test_parse_roadmap_milestones_table_doing_and_current():
     r = sc.parse_roadmap(_ROADMAP_TABLE_MD)
-    assert r["doing"] == ["X2 ROADMAP coherence"]
+    assert _dn(r["doing"]) == ["X2 ROADMAP coherence"]
     assert r["current"] == "X2 ROADMAP coherence"
 
 
@@ -1035,7 +1148,7 @@ def test_parse_roadmap_table_done_counted_inside_details():
     )
     r = sc.parse_roadmap(md)
     assert len(r["done"]) == 2
-    assert r["doing"] == ["X2 active"]
+    assert _dn(r["doing"]) == ["X2 active"]
     assert [m["name"] for m in r["mainline"]] == ["X3 planned"]
 
 
@@ -1050,7 +1163,7 @@ def test_parse_roadmap_table_malformed_row_skipped_no_crash():
         "| X3 | good2 | y | — | ☐ planned |\n"
     )
     r = sc.parse_roadmap(md)  # must not raise
-    assert r["doing"] == ["X2 good"]
+    assert _dn(r["doing"]) == ["X2 good"]
     assert [m["name"] for m in r["mainline"]] == ["X3 good2"]
     assert r["done"] == []  # the 2-cell glyph row is below the 4-cell floor, skipped
 
@@ -1116,7 +1229,7 @@ def test_parse_roadmap_table_glyph_must_lead_last_cell():
         "| RESUME | now | mostly ✅ implemented already |\n"
     )
     r = sc.parse_roadmap(md)
-    assert r["doing"] == ["X2 real"]
+    assert _dn(r["doing"]) == ["X2 real"]
     assert r["done"] == []  # the 'mostly ✅ …' note cell is not a milestone row
 
 
@@ -1133,7 +1246,7 @@ def test_parse_roadmap_table_vision_only_before_first_table():
     )
     r = sc.parse_roadmap(md)
     assert r["vision"] is None
-    assert r["doing"] == ["X2 real"]  # still present via the table
+    assert _dn(r["doing"]) == ["X2 real"]  # still present via the table
 
 
 # ----------------------------------------------------------------------------
@@ -1313,7 +1426,7 @@ def test_row_recovery_fallback_path_parses_an_escaped_pipe_row():
         "| X2 | real | either \\| or | \u2014 | \u25b6 current |\n"
     )
     r = sc.parse_roadmap(md)
-    assert r["doing"] == ["X2 real"]
+    assert _dn(r["doing"]) == ["X2 real"]
     assert r["current"] == "X2 real"
 
 
@@ -2413,3 +2526,506 @@ def test_the_anchor_absent_cause_contract_is_public_and_defaults_safely():
     s2 = sc.classify_save_state(has_handoff=True, anchor=None, rec=None, files=None,
                                 anchor_absent_cause="a sentence only the caller could know")
     assert s2["unverified"][0]["cause"] == "a sentence only the caller could know"
+
+
+# ---------------------------------------------------------------- format-2 feature layer
+_F2_ROADMAP = """<!-- roadmap-format: 2 -->
+# Roadmap — demo
+
+**vision** ship the demo
+**current** F1.2 in progress
+
+## ✅ done
+A · B
+
+## 🌲 F1 Alpha — the alpha goal
+<!-- id: F1 ; deps: — -->
+### 🛣 F1 mainline
+| work | what | weight | eta |
+|---|---|---|---|
+| ▶ F1.1 first | doing it | 🔴 big | ~1 session |
+| F1.2 second | has a \\| pipe | 🟢 small | ~1h |
+### 🗂 F1 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+| F1.9 later | someday | 🟢 small | ~1h |
+
+## 🌲 F2 Beta — the beta goal
+<!-- id: F2 ; deps: F1, F3 -->
+### 🛣 F2 mainline
+| work | what | weight | eta |
+|---|---|---|---|
+| F2.1 third | after alpha | 🟡 mid | ~2h |
+### 🗂 F2 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+"""
+
+
+_F2_FIVE_COL = """<!-- roadmap-format: 2 -->
+# Roadmap — demo
+
+**vision** ship the demo
+**current** F1.1
+
+## 🌲 F1 Alpha — the alpha goal
+<!-- id: F1 ; deps: — -->
+### 🛣 F1 mainline
+| work | what | weight | eta | extra-col |
+|---|---|---|---|---|
+| F1.1 first | doing | 🔴 big | ~1h | extra |
+### 🗂 F1 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+| F1.9 later | someday | 🟢 small | ~1h |
+"""
+
+
+def test_roadmap_format2_fifth_column_makes_feature_rows_unreadable():
+    """AC7: the 4-column iron law holds INSIDE a format-2 feature mini-table — a
+    5th column makes that table's rows unreadable (not silently mis-split), exactly
+    as it does in format 1. The 4-column backlog in the same feature still reads."""
+    rm = sc.parse_roadmap(_F2_FIVE_COL)
+    assert rm["format_version"] == 2
+    f1 = rm["features"][0]
+    assert f1["mainline"] == []                        # 5-col mainline → no rows
+    assert [r["id"] for r in f1["backlog"]] == ["F1.9"]  # 4-col backlog unaffected
+    assert rm["mainline"] == []                        # union inherits the guard
+
+
+def test_roadmap_format2_features_and_row_attribution():
+    rm = sc.parse_roadmap(_F2_ROADMAP)
+    assert rm["format_version"] == 2
+    assert [f["id"] for f in rm["features"]] == ["F1", "F2"]
+    f1, f2 = rm["features"]
+    assert f1["name"] == "Alpha" and f1["goal"] == "the alpha goal"
+    assert f2["name"] == "Beta" and f2["goal"] == "the beta goal"
+    assert [r["id"] for r in f1["mainline"]] == ["F1.2"]
+    assert [r["id"] for r in f1["backlog"]] == ["F1.9"]
+    assert [r["id"] for r in f2["mainline"]] == ["F2.1"]
+    assert f2["backlog"] == []
+    # the escaped pipe is content, not a boundary
+    assert f1["mainline"][0]["what"] == "has a | pipe"
+    # the prefix stays in name AND is parsed out to id
+    assert f1["mainline"][0]["name"] == "F1.2 second"
+    # the focal row is derived over the union
+    assert _dn(rm["doing"]) == ["F1.1 first"]
+    # top-level = union in file order, with ids
+    assert [r["id"] for r in rm["mainline"]] == ["F1.2", "F2.1"]
+    assert [r["id"] for r in rm["backlog"]] == ["F1.9"]
+    assert rm["vision"] == "ship the demo"
+    assert rm["done"] == ["A", "B"]
+
+
+def test_roadmap_format2_deps_are_data_not_validated():
+    rm = sc.parse_roadmap(_F2_ROADMAP)
+    assert rm["features"][0]["deps"] == []
+    # F3 does not exist: stored as written, no validation in phase 1
+    assert rm["features"][1]["deps"] == ["F1", "F3"]
+    empty = sc.parse_roadmap(_F2_ROADMAP.replace("deps: —", "deps:"))
+    assert empty["features"][0]["deps"] == []
+
+
+def test_roadmap_comment_id_is_authoritative():
+    rm = sc.parse_roadmap(_F2_ROADMAP.replace("id: F2 ;", "id: F9 ;"))
+    assert rm["features"][1]["id"] == "F9"
+
+
+def test_roadmap_format1_gains_no_new_key():
+    md = _F2_ROADMAP.replace("<!-- roadmap-format: 2 -->\n", "")
+    rm = sc.parse_roadmap(md)
+    assert "format_version" not in rm and "features" not in rm
+
+
+def test_roadmap_format2_does_not_cross_with_status_now():
+    md = _F2_ROADMAP + "\n## 🎯 Now\n**Track (x)** doing\n"
+    rm = sc.parse_roadmap(md)
+    assert [f["id"] for f in rm["features"]] == ["F1", "F2"]   # 🎯 is not a feature
+    st = sc.parse_status(_F2_ROADMAP)                          # 🌲 is not a Now
+    assert st == {"wip": "", "locked_next": []}
+
+
+
+def _f2_blob(tmp_path, roadmap_md):
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "ROADMAP.md").write_text(roadmap_md)
+    return sc.render_facts_text(_facts_with_ci(tmp_path))
+
+
+def test_facts_blob_emits_features_block_for_format2(tmp_path):
+    blob = _f2_blob(tmp_path, _F2_ROADMAP)
+    assert "FEATURES:" in blob
+    seg = blob.split("FEATURES:")[1]
+    assert "F1 | Alpha | the alpha goal" in seg
+    assert "F2 | Beta | the beta goal" in seg
+    assert "F1.2 second" in seg and "F2.1 third" in seg and "F1.9 later" in seg
+
+
+def test_facts_blob_format1_has_no_features_block_and_is_unchanged(tmp_path):
+    f1_md = _F2_ROADMAP.replace("<!-- roadmap-format: 2 -->\n", "")
+    blob = _f2_blob(tmp_path, f1_md)
+    assert "FEATURES:" not in blob
+    f = _facts_with_ci(tmp_path)
+    # format-1 blob is exactly what the format-1 renderer built: no feature key reached it
+    assert "features" not in f["roadmap"] and "format_version" not in f["roadmap"]
+
+
+# ------------------------------------------- format-2 review fixes (independent review findings)
+
+
+def test_f2_marker_inside_table_cell_does_not_flip_or_blank_row():
+    md = ("# Roadmap\n\n**vision** v\n**current** c\n\n## 🛣 mainline\n"
+          "| work | what | weight | eta |\n|---|---|---|---|\n"
+          "| A1 | mentions `<!-- roadmap-format: 2 -->` inline | 🟢 small | ~1h |\n"
+          "| A2 | plain | 🟢 small | ~1h |\n")
+    rm = sc.parse_roadmap(md)
+    assert "format_version" not in rm
+    assert [r["name"] for r in rm["mainline"]] == ["A1", "A2"]
+
+
+def test_f2_marker_after_first_section_is_not_a_marker():
+    md = _F2_ROADMAP.replace("<!-- roadmap-format: 2 -->\n", "") + "\n<!-- roadmap-format: 2 -->\n"
+    assert "format_version" not in sc.parse_roadmap(md)
+
+
+def test_f2_inline_marker_row_kept_in_v2_doc():
+    md = _F2_ROADMAP + "\n## 🛣 other\n| work | what | weight | eta |\n|---|---|---|---|\n" \
+        "| Z1 | see <!-- roadmap-format: 2 --> here | 🟢 small | ~1h |\n"
+    rm = sc.parse_roadmap(md)
+    assert rm["format_version"] == 2          # the real marker, on its own line, still counts
+
+
+_F2_MIXED = """<!-- roadmap-format: 2 -->
+# Roadmap — demo
+
+**vision** v
+**current** c
+
+## 🌲 F1 Alpha — a
+<!-- id: F1 ; deps: — -->
+### 🛣 F1 mainline
+| work | what | weight | eta |
+|---|---|---|---|
+| F1.1 one | x | 🟢 small | ~1h |
+### 🗂 F1 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+
+## 🌲 F2 Beta — b
+<!-- id: F2 ; deps: — -->
+### 🛣 F2 mainline
+| work | what | weight | eta | extra |
+|---|---|---|---|---|
+| F2.1 two | y | 🟢 small | ~1h | e |
+### 🗂 F2 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+"""
+
+
+def test_f2_mixed_width_feature_tables_stay_visible():
+    rm = sc.parse_roadmap(_F2_MIXED)
+    assert rm["features"][1]["mainline"] == []
+    assert [r["id"] for r in rm["mainline"]] == ["F1.1"]     # no corrupted F2 row
+    assert rm["unreadable_rows"] > 0
+
+
+def test_f2_malformed_feature_heading_is_counted():
+    for bad in ("## 🌲 F1 Alpha goal", "## 🌲 Gamma — goal"):
+        rm = sc.parse_roadmap(_F2_ROADMAP + "\n" + bad + "\n### 🛣 x\n")
+        assert rm["unreadable_rows"] >= 1, bad
+    assert sc.parse_roadmap(_F2_ROADMAP)["unreadable_rows"] == 0
+
+
+def test_f2_feature_exposes_its_own_doing_and_done():
+    md = _F2_ROADMAP
+    rm = sc.parse_roadmap(md)
+    f1 = rm["features"][0]
+    assert _dn(f1["doing"]) == ["F1.1 first"]
+    assert "mainline_done" in f1 and "doing" in rm["features"][1]
+    blob_lines = sc._render_features_block(rm["features"])
+    txt = "\n".join(blob_lines)
+    assert "doing (1):\n        - F1.1 first" in txt
+
+
+def test_f2_station_id_glyph_prefix_and_three_level():
+    assert sc._with_station_id({"name": "☐ F1.1 later"})["id"] == "F1.1"
+    assert sc._with_station_id({"name": "▶ F1.1 x"})["id"] == "F1.1"
+    assert sc._with_station_id({"name": "F1.1.2 x"})["id"] == ""
+    assert sc._with_station_id({"name": "F1.1 x"})["id"] == "F1.1"
+
+
+# ---------------------------------------------------------------- feature-flow (ready / blocked)
+def _ff_roadmap(feats):
+    """feats: list of (id, deps, rows). rows: list of 'done'|'todo'|'doing'; [] = empty mainline."""
+    out = ["<!-- roadmap-format: 2 -->", "# Roadmap — demo", "", "**vision** v", "**current** x", ""]
+    for fid, deps, rows in feats:
+        out += [f"## 🌲 {fid} Name{fid} — goal {fid}",
+                f"<!-- id: {fid} ; deps: {', '.join(deps) if deps else '—'} -->",
+                f"### 🛣 {fid} mainline", "| work | what | weight | eta |", "|---|---|---|---|"]
+        for i, kind in enumerate(rows, 1):
+            nm = {"done": f"{fid}.{i} row ✅", "todo": f"{fid}.{i} row", "doing": f"▶ {fid}.{i} row"}[kind]
+            out.append(f"| {nm} | w | 🟢 small | ~1h |")
+        out += [f"### 🗂 {fid} backlog", "| work | what | weight | eta |", "|---|---|---|---|", ""]
+    return "\n".join(out)
+
+
+def _ff_lines(tmp_path, feats):
+    blob = _f2_blob(tmp_path, _ff_roadmap(feats))
+    lines = blob.split("\n")
+    if "  feature-flow:" not in lines:
+        return None
+    i = lines.index("  feature-flow:")
+    return [l.strip() for l in lines[i + 1:i + 3]]
+
+
+def test_ac4_feature_flow_ready_and_blocked(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", [], ["done"]), ("F2", ["F1"], ["todo"]), ("F3", ["F2"], ["todo"])])
+    assert ff == ["ready: F2", "blocked: F3 (needs F2)"]
+
+
+def test_ac4_blocked_never_in_ready_multi_dep(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", [], ["done"]), ("F2", ["F1"], ["todo"]),
+                              ("F3", ["F2"], ["todo"]), ("F4", ["F1"], ["todo"]),
+                              ("F5", ["F3", "F4"], ["todo"])])
+    assert ff == ["ready: F2, F4", "blocked: F3 (needs F2), F5 (needs F3, F4)"]
+
+
+def test_ac6_no_deps_no_feature_flow(tmp_path):
+    blob = _f2_blob(tmp_path, _ff_roadmap([("F1", [], ["todo"]), ("F2", [], ["todo"])]))
+    assert "feature-flow:" not in blob and "FEATURES:" in blob
+
+
+def test_ac6_empty_feature_is_not_done(tmp_path):
+    # F1 has no rows at all: must NOT count as done, so F2 stays blocked
+    ff = _ff_lines(tmp_path, [("F1", [], []), ("F2", ["F1"], ["todo"])])
+    assert ff is not None
+    assert ff[1] == "blocked: F2 (needs F1)"
+    assert "F2" not in ff[0]
+
+
+def test_dangling_dep_blocks_without_crash(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", [], ["done"]), ("F2", ["F1", "F9"], ["todo"])])
+    assert ff == ["ready: —", "blocked: F2 (needs F9)"]
+
+
+def test_cycle_terminates_both_blocked(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", ["F2"], ["todo"]), ("F2", ["F1"], ["todo"])])
+    assert ff == ["ready: —", "blocked: F1 (needs F2), F2 (needs F1)"]
+
+
+def test_all_done_ready_is_honest_dash(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", [], ["done"]), ("F2", ["F1"], ["done"])])
+    assert ff is not None and ff[0] == "ready: —"
+
+
+def test_doing_feature_is_not_done(tmp_path):
+    ff = _ff_lines(tmp_path, [("F1", [], ["doing"]), ("F2", ["F1"], ["todo"])])
+    assert "F2" not in ff[0]
+
+
+def test_catchup_feature_flow_wording_is_a_set_not_a_pick():
+    """Boundary: the feature-flow render must present the SET of what the
+    deps allow (doable / blocked), never a single invented "next" pick. The
+    shipped command file is English (no-cjk-in-shipped-files); the card renders
+    in the reader's language at runtime.
+
+    SCOPE — existence only, not a render check. The DETERMINISTIC half of the
+    boundary IS verified elsewhere: the facts blob emits `feature-flow: ready/
+    blocked` as a set (test_* above), so there is no single-pick field for the
+    renderer to read. This test only proves the catchup.md INSTRUCTION carries
+    the set-framing + the "never a pick" prohibition; whether the LLM obeys it
+    at render time is LLM/human-verified (the machine-verifies-existence,
+    human-verifies-correctness class, same as the story-driven smoke), not
+    asserted here."""
+    doc = _CATCHUP.read_text()
+    assert "feature-flow:" in doc
+    assert "\U0001f517" in doc, "no feature-flow 🔗 example in catchup.md"
+    # set-framing (doable / blocked), not a single next-step pick
+    assert "doable" in doc and "blocked" in doc
+    # the instruction must explicitly forbid a recommendation / next-step pick
+    assert "never a pick" in doc
+    # the old "deps are inert" sentence must be gone
+    assert "NOT acted on" not in doc
+
+
+# --- Default remote branch is resolved, not hardcoded -----------------------------------
+
+def _recording_run(answers: dict, calls: list):
+    """Fake runner that records every git invocation; unmapped commands return ''."""
+    def run(args):
+        calls.append(list(args))
+        return answers.get(" ".join(args), "")
+    return run
+
+
+def test_default_remote_branch_from_symbolic_ref():
+    run = _recording_run({"symbolic-ref --short refs/remotes/origin/HEAD": "origin/master\n"}, [])
+    assert sc._default_remote_branch(run) == "master"
+
+
+def test_default_remote_branch_fallback_order():
+    # symbolic-ref empty -> origin/main wins when present, else origin/master, else "main"
+    assert sc._default_remote_branch(_recording_run(
+        {"rev-parse --verify --quiet origin/main": "abc\n"}, [])) == "main"
+    assert sc._default_remote_branch(_recording_run(
+        {"rev-parse --verify --quiet origin/master": "abc\n"}, [])) == "master"
+    assert sc._default_remote_branch(_recording_run({}, [])) == "main"
+
+
+def test_default_remote_branch_runner_raising_degrades_to_main():
+    def run(args):
+        raise RuntimeError("no git")
+    assert sc._default_remote_branch(run) == "main"
+
+
+def test_gather_git_facts_uses_origin_master_on_master_repo():
+    calls = []
+    run = _recording_run({
+        "symbolic-ref --short refs/remotes/origin/HEAD": "origin/master\n",
+        "rev-parse --abbrev-ref HEAD": "master\n",
+        "log origin/master --oneline -8 --pretty=%s": "docs: x (#7)\n",
+        "rev-parse origin/master": _SHA_A + "\n",
+    }, calls)
+    f = sc.gather_git_facts(run)
+    assert f["merges"] == [{"pr": 7, "subject": "docs: x (#7)"}]
+    assert f["head_sha"] == _SHA_A
+    assert not any("origin/main" in " ".join(c) for c in calls)
+
+
+def test_gather_git_facts_origin_main_unchanged_on_main_repo():
+    calls = []
+    run = _recording_run({
+        "symbolic-ref --short refs/remotes/origin/HEAD": "origin/main\n",
+        "log origin/main --oneline -8 --pretty=%s": "docs: x (#7)\n",
+        "rev-parse origin/main": _SHA_A + "\n",
+    }, calls)
+    f = sc.gather_git_facts(run)
+    assert f["merges"][0]["pr"] == 7 and f["head_sha"] == _SHA_A
+    assert not any("origin/master" in " ".join(c) for c in calls)
+
+
+def test_files_of_pr_and_bare_show_use_resolved_branch(tmp_path):
+    calls = []
+    run = _recording_run({
+        "symbolic-ref --short refs/remotes/origin/HEAD": "origin/master\n",
+        "show origin/master:docs/ROADMAP.md": "# Roadmap\n",
+    }, calls)
+    sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False}, bare=True)
+    assert ["show", "origin/master:docs/ROADMAP.md"] in calls
+    assert not any("origin/main" in " ".join(c) for c in calls)
+    calls2 = []
+    run2 = _recording_run({"log origin/master --oneline -40": "abc123 Merge (#9)\n"}, calls2)
+    sc._files_of_pr(run2, 9, "master")
+    assert ["log", "origin/master", "--oneline", "-40"] in calls2
+
+
+# --- `doing` carries {name, what, weight, eta}, not a bare name -------------------------
+
+def test_doing_doing_row_carries_what_weight_eta():
+    d = sc.parse_roadmap(_ROADMAP_MD)["doing"]
+    assert d == [{"name": "focal row wiring", "what": "wire the focal row",
+                  "weight": "\U0001f7e2 light", "eta": "~1 session"}]
+
+
+def test_doing_doing_what_survives_stray_pipe_recovery():
+    md = ("## \U0001f6e3 Mainline\n\n| Name | What | Weight | ETA |\n|---|---|---|---|\n"
+          "| ▶ Focal | does a \\| b thing | light | 1d |\n")
+    # unescaped pipe variant over-splits into 5 cells; what is rejoined
+    md2 = md.replace("\\|", "|")
+    assert sc.parse_roadmap(md2)["doing"][0]["what"] == "does a | b thing"
+    assert sc.parse_roadmap(md2)["doing"][0]["eta"] == "1d"
+
+
+def test_doing_render_shows_what_on_focal_row_and_keeps_doing_line(tmp_path):
+    (tmp_path / "ROADMAP.md").write_text(_ROADMAP_MD)
+    facts = sc.gather_card_facts(tmp_path, lambda a: "", resume_runner=lambda r: {"found": False})
+    blob = sc.render_facts_text(facts)
+    assert "  doing: focal row wiring\n" in blob          # existing contract byte-preserved
+    assert "  doing-what: wire the focal row" in blob     # only ADDITION
+
+
+def test_doing_no_doing_row_renders_no_what_line(tmp_path):
+    (tmp_path / "ROADMAP.md").write_text(_ROADMAP_MD.replace("▶ ", ""))
+    facts = sc.gather_card_facts(tmp_path, lambda a: "", resume_runner=lambda r: {"found": False})
+    blob = sc.render_facts_text(facts)
+    assert "doing:" not in blob and "doing-what" not in blob
+
+
+def test_doing_format2_feature_doing_is_dicts_and_feature_block_renders_names():
+    md = ("<!-- roadmap-format: 2 -->\n\n## \U0001f332 F1 Alpha — goal a\n\n### \U0001f6e3 Mainline\n\n"
+          "| Name | What | Weight | ETA |\n|---|---|---|---|\n"
+          "| ▶ F1.1 first | do first | light | 1d |\n")
+    rm = sc.parse_roadmap(md)
+    assert rm["doing"][0]["name"] == "F1.1 first" and rm["doing"][0]["what"] == "do first"
+    assert rm["features"][0]["doing"][0]["name"] == "F1.1 first"
+    assert "        - F1.1 first" in "\n".join(sc._render_features_block(rm["features"]))
+
+
+def test_doing_milestone_table_fallback_doing_is_dicts():
+    rm = sc.parse_roadmap(_ROADMAP_TABLE_MD)
+    assert rm["doing"] == [{"name": "X2 ROADMAP coherence", "what": "parser reads the table",
+                            "weight": "", "eta": ""}]
+    assert rm["current"] == "X2 ROADMAP coherence"
+
+
+def _dn(doing):
+    """`doing` entries are {name, what, weight, eta}; these legacy assertions only care about names."""
+    return [d["name"] for d in doing]
+
+
+# --- Surface the two curated RESUME lines (next step + what NOT to retry) ---------------
+
+_RESUME_FULL = (
+    "# RESUME — 2026-11-23 · catchup fixes (in progress)\n\n"
+    "> snapshot: HEAD abc1234 · feat/x · 2026-11-23T10:00:00Z\n\n"
+    "## Now\nI am fixing the card, in phase 3.\n**Next:** write the reader test\n\n"
+    "## Decisions\n- chose scoped two lines — less noise\n\n"
+    "## What NOT to retry\n- full RESUME dump — floods the card\n- reading origin/main literal — breaks master repos\n\n"
+    "## Blockers / Gotchas\n- none\n"
+)
+_RESUME_BARE = "# RESUME — bare\n\n> snapshot: HEAD abc1234 · feat/x · 2026-11-23T10:00:00Z\n\n## State so far\n- stuff\n"
+
+
+def test_resume_lines_reader_extracts_next_and_not_retry():
+    c = sc.parse_resume_curated(_RESUME_FULL)
+    assert c["next"] == "write the reader test"
+    assert c["not_retry"] == ("full RESUME dump — floods the card · "
+                              "reading origin/main literal — breaks master repos")
+
+
+def test_resume_lines_reader_bare_resume_yields_nothing():
+    assert sc.parse_resume_curated(_RESUME_BARE) == {"next": None, "not_retry": None}
+    assert sc.parse_resume_curated("") == {"next": None, "not_retry": None}
+
+
+def _resume_lines_blob(tmp_path, resume):
+    if resume is not None:
+        (tmp_path / "RESUME.md").write_text(resume)
+    facts = sc.gather_card_facts(tmp_path, lambda a: "", resume_runner=lambda r: {"found": False})
+    return facts, sc.render_facts_text(facts)
+
+
+def test_resume_lines_card_shows_both_lines_under_save_state(tmp_path):
+    facts, blob = _resume_lines_blob(tmp_path, _RESUME_FULL)
+    assert facts["resume_curated"]["next"] == "write the reader test"
+    lines = blob.split("\n")
+    i = next(k for k, l in enumerate(lines) if l.startswith("SAVE-STATE:"))
+    tail = "\n".join(lines[i:i + 12])
+    assert "  next-step: write the reader test" in tail
+    assert "  not-retry: full RESUME dump" in tail
+
+
+def test_resume_lines_card_omits_lines_when_absent(tmp_path):
+    facts, blob = _resume_lines_blob(tmp_path, _RESUME_BARE)
+    assert facts["resume_curated"] == {"next": None, "not_retry": None}
+    assert "  next-step:" not in blob and "not-retry:" not in blob
+    (tmp_path / "RESUME.md").unlink()
+    _, blob2 = _resume_lines_blob(tmp_path, None)          # no RESUME at all
+    assert "not-retry:" not in blob2 and "  next-step:" not in blob2
+
+
+def test_resume_lines_anchor_logic_unchanged_by_body_reader():
+    a = sc.parse_newest_checkpoint(_RESUME_FULL)
+    assert a is not None and "snapshot: HEAD abc1234" in "\n".join(a["lines"])
+    assert not any("What NOT" in l for l in a["lines"])   # parse_newest_checkpoint still truncates

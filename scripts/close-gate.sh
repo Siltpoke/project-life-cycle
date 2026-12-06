@@ -157,6 +157,12 @@ case "$MODE" in
   test-command) ;;  # a per-value accessor, not a phase-gating mode — see below
   *) echo "✗ mode must be 'task' (per-commit, pre-push), 'phase' (phase close), 'diff' (diff-triggered subset, no phase) or 'test-command' (print the declared test_command) — got '$MODE'"; exit 1 ;;
 esac
+# Declared invariants run in EVERY mode and get no argv; export the mode so a phase-only
+# invariant (proof-gate-shadow) can no-op in task/diff mode. Unset = direct run = phase.
+export PLC_GATE_MODE="$MODE"
+# The phase id, for a phase-keyed invariant (pr-evidence-carriers). Empty in diff/test-command
+# mode; the phase token is validated just below, before any invariant runs (check 8 is after it).
+export PLC_GATE_PHASE="${PHASE:-}"
 # test-command needs no PHASE — it prints one manifest key, unrelated to any phase's rows.
 # `diff` needs none either, and that is structural rather than a convenience: every row it runs
 # is a property of the diff or of the working tree, so a phase id would have nothing to select.
@@ -630,6 +636,9 @@ RUN_PRODUCT_TREE=0; RUN_CHANGELOG=0; RUN_PHASE_DOCS=0; RUN_JOURNAL=0; RUN_ROADMA
 RUN_DIVERGENCE=0
 RUN_CLOSURE_DECL=0
 RUN_EXPERIMENT_GATE=0
+RUN_EXEC_CONTRACT=0
+RUN_APPROVAL_CARD=0
+RUN_PR_EVIDENCE=0
 RUN_SIDELINES=0
 RUN_UI_MOCK=0
 RUN_STORY_SMOKE=0
@@ -666,6 +675,31 @@ case "$MODE" in
       required|ask) RUN_EXPERIMENT_GATE=1 ;;
       *)            RUN_EXPERIMENT_GATE=0 ;;
     esac
+    # 16 exec-contract: PHASE-ONLY, armed by the POLICY and read HERE (row 12's placement,
+    # not row 11's) so `off` prints as SKIPPED rather than vanishing. Unlike 12 there is no `ask`:
+    # only the exact value `required` arms it, and anything else -- unset, a typo, or `ask` copied
+    # from experiment-gate -- is off, and is listed as such.
+    EC_POLICY="$(g exec_contract)"
+    case "$EC_POLICY" in
+      required) RUN_EXEC_CONTRACT=1 ;;
+      *)        RUN_EXEC_CONTRACT=0 ;;
+    esac
+    # 17 approval-card: PHASE-ONLY, armed by the POLICY and read HERE (row 12/16's placement,
+    # not row 11's) so an adopter without the evidence-spine store prints as SKIPPED rather than
+    # vanishing. Like 16 there is no `ask`: only the exact value `required` arms it, and anything
+    # else -- unset, a typo, or `ask` copied from experiment-gate -- is off, and is listed as such.
+    DC_POLICY="$(g decision_cards)"
+    case "$DC_POLICY" in
+      required) RUN_APPROVAL_CARD=1 ;;
+      *)        RUN_APPROVAL_CARD=0 ;;
+    esac
+    # 18 pr-evidence: PHASE-ONLY, armed by the MANIFEST KEY `pr_evidence` and read HERE (row 12/16/17's
+    # placement) so an unarmed repo prints SKIPPED on the check-set line, never an `ok` that looks like a pass.
+    # Only absent / null / false are a deliberate disarm (printed as SKIPPED).
+    # ANY present value other than null/false arms it (true, a number, an array, "", a string): a
+    # misconfigured value must reach the script, which judges it and exits 3 -- never print SKIPPED.
+    PE_ARM="$(jq -r 'if (has("pr_evidence") and .pr_evidence != null and .pr_evidence != false) then "1" else "0" end' "$M" 2>/dev/null)" || PE_ARM=1   # a jq failure arms it: the script then exits 3, never a clean SKIPPED
+    [ "$PE_ARM" = 1 ] && RUN_PR_EVIDENCE=1
     RUN_SIDELINES="$SL_ARMED"
     # 14 ui-mock-contract: PHASE-ONLY, armed by `ui_change:true` and read HERE (row 12/13's
     # placement, not row 11's) so an unarmed non-UI phase prints as SKIPPED, never vanishes. A phase
@@ -695,6 +729,15 @@ case "$MODE" in
     fi
     if [ "$RUN_STORY_SMOKE" = 0 ]; then
       SKIP_WHY="${SKIP_WHY:+$SKIP_WHY; }15 is off: no \`smoke_a_glob\` in the manifest, so a project with no Track A smoke is not asked to story-drive it"
+    fi
+    if [ "$RUN_EXEC_CONTRACT" = 0 ]; then
+      SKIP_WHY="${SKIP_WHY:+$SKIP_WHY; }16 is off: exec_contract is ${EC_POLICY:-<unset>} (only \`required\` arms it) — an adopter who has not configured it is not failed by it, and this line is why \"off\" and \"this gate has no check 16\" do not look the same"
+    fi
+    if [ "$RUN_APPROVAL_CARD" = 0 ]; then
+      SKIP_WHY="${SKIP_WHY:+$SKIP_WHY; }17 is off: decision_cards is ${DC_POLICY:-<unset>} (only \`required\` arms it) — an adopter without the evidence-spine card store is not failed by it, and this line is why \"off\" and \"this gate has no check 17\" do not look the same"
+    fi
+    if [ "$RUN_PR_EVIDENCE" = 0 ]; then
+      SKIP_WHY="${SKIP_WHY:+$SKIP_WHY; }18 is off: no \`pr_evidence\` string in the manifest — a repo that has not armed the PR evidence gate is not failed by it, and this line is why \"off\" and \"this gate has no check 18\" do not look the same"
     fi
     if [ -z "$SKIP_WHY" ]; then
       SKIP_WHY="nothing skipped — phase close runs every declared check"
@@ -1016,6 +1059,9 @@ cs "$RUN_EXPERIMENT_GATE" "12(experiment-gate)"
 cs "$RUN_SIDELINES" "13(sidelines)"
 cs "$RUN_UI_MOCK"      "14(ui-mock-contract)"
 cs "$RUN_STORY_SMOKE"  "15(story-driven-smoke)"
+cs "$RUN_EXEC_CONTRACT" "16(exec-contract)"
+cs "$RUN_APPROVAL_CARD" "17(approval-card)"
+cs "$RUN_PR_EVIDENCE" "18(pr-evidence)"
 echo "check-set ($MODE): running ${CS_RAN:-none}"
 echo "check-set ($MODE): skipped ${CS_SKIPPED:-none} — $SKIP_WHY"
 echo "check-set ($MODE): product_paths declared [${PP_DISPLAY:-<none: unusable product_paths>}] · touched by $RANGE [${PP_MATCHED:-none}]"
@@ -1637,6 +1683,136 @@ if [ "$RUN_EXPERIMENT_GATE" = 1 ]; then
       fi
     fi
   fi
+fi
+
+# 16. exec-contract. The phase's plan document must carry the six-field execution
+#     contract (references/exec-contract.md): risk / careful / decide-solo / ask-first / tests /
+#     no-regress. A token counts only as a FIELD LINE -- `- \`token\`:` at line start -- and only
+#     OUTSIDE a ``` code fence, so a prose word `risk` and a quoted example block both fail to
+#     satisfy it. Armed by `exec_contract: required`, read at the check-set (see above).
+#     bound:presence-only -- it proves the labels exist, never that the author read or did them.
+if [ "$RUN_EXEC_CONTRACT" = 1 ]; then
+  EC_TOKENS="risk careful decide-solo ask-first tests no-regress"
+  EC_BOUND="bound:presence-only — this row checked that the six field labels EXIST as field lines outside a code fence. It cannot tell whether the author read them, meant them, or did what they say"
+  EC_GLOB="$(g plan_glob)"
+  EC_FILE=""
+  if [ -z "$EC_GLOB" ]; then
+    bad "exec-contract: no \`plan_glob\` in the manifest, so there is no plan document to read the contract from. $EC_BOUND" exec_contract
+  elif glob_exists "$EC_GLOB"; then
+    # shellcheck disable=SC2086
+    set -- $EC_GLOB
+    if [ "$#" -gt 1 ]; then
+      bad "exec-contract: $# files match '$EC_GLOB' and this row will not choose between them: $* — delete or rename the ones that are not this phase's plan. $EC_BOUND" exec_contract
+    else
+      EC_FILE="$1"
+    fi
+  else
+    bad "exec-contract: no plan document matching '$EC_GLOB', and exec_contract is \`required\`. $EC_BOUND" exec_contract
+  fi
+  if [ -n "$EC_FILE" ]; then
+    # Strip fenced regions first (a fence line toggles; its own line is dropped), then match the
+    # anchored field shape per token. awk and grep both exit 0/1 benignly here, but the grep
+    # no-match (exit 1) is the NORMAL case for a missing token, so each is guarded with `|| true`.
+    EC_BODY="$(awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } !f { print }' "$EC_FILE" 2>/dev/null || true)"
+    EC_MISSING=""
+    for _tok in $EC_TOKENS; do
+      if ! printf '%s\n' "$EC_BODY" | grep -qE "^[[:space:]]*[-*][[:space:]]+\`${_tok}\`[[:space:]]*:" 2>/dev/null; then
+        EC_MISSING="${EC_MISSING:+$EC_MISSING, }$_tok"
+      fi
+    done
+    if [ -n "$EC_MISSING" ]; then
+      bad "exec-contract: $EC_FILE is missing field(s): $EC_MISSING — the six are risk/careful/decide-solo/ask-first/tests/no-regress, each as a list line opening with the backticked token and a colon, outside a code fence. $EC_BOUND" exec_contract
+    else
+      ok "exec-contract: $EC_FILE carries all six fields. $EC_BOUND" exec_contract
+    fi
+  fi
+fi
+
+# 17. approval-card. The spec/plan sign-off cadence must have emitted an approval card into
+#     the evidence-spine store (docs/spine/cards/, scripts/spine/cards.py) for THIS phase's spec
+#     document. The handle is the spec doc's YYYY-MM-DD-<slug> filename stem -- derived the same way
+#     check 3 locates the spec (the `phase_docs_glob`), basename minus `.md`. A card qualifies iff
+#     kind == "approval" and its refs carry {"rel":"approves","id":"<handle>"}, matched STRING-EQUAL
+#     on the id (never interpreted as a path). Reads go THROUGH the index (index.json names each
+#     card's location), opening exactly one card file per id -- the archive is never bulk-scanned.
+#     Armed by `decision_cards: required`, read at the check-set (see above). bound:presence-only --
+#     the card is `ai-recorded`; it records that a sign-off checkpoint fired, never that a human
+#     cryptographically signed off (references/decision-cards.md).
+if [ "$RUN_APPROVAL_CARD" = 1 ]; then
+  AC_BOUND="bound:presence-only — this row checked that an \`ai-recorded\` approval card exists for this phase's spec handle. It is NOT proof a human signed off (references/decision-cards.md)"
+  AC_SPEC_GLOB="$(g phase_docs_glob)"
+  AC_HANDLE=""
+  if [ -z "$AC_SPEC_GLOB" ]; then
+    bad "approval-card: no \`phase_docs_glob\` in the manifest, so there is no spec document to derive the approval handle from. $AC_BOUND" approval_card
+  elif glob_exists "$AC_SPEC_GLOB"; then
+    # shellcheck disable=SC2086
+    set -- $AC_SPEC_GLOB
+    if [ "$#" -gt 1 ]; then
+      bad "approval-card: $# files match '$AC_SPEC_GLOB' and this row will not choose a handle between them: $* — delete or rename the ones that are not this phase's spec. $AC_BOUND" approval_card
+    else
+      AC_HANDLE="$(basename "$1" .md)"
+    fi
+  else
+    bad "approval-card: no spec document matching '$AC_SPEC_GLOB', and decision_cards is \`required\`. $AC_BOUND" approval_card
+  fi
+  if [ -n "$AC_HANDLE" ]; then
+    AC_ROOT="docs/spine/cards"
+    AC_INDEX="$AC_ROOT/index.json"
+    if [ ! -f "$AC_INDEX" ]; then
+      bad "approval-card: no card store index at $AC_INDEX — the spec/plan sign-off cadence must emit a card (scripts/spine/cards.py approve) for handle '$AC_HANDLE'. $AC_BOUND" approval_card
+    else
+      # Enumerate the card files THROUGH the index -- jq prints one `<root>/<location>/<id>.json` per
+      # row -- and keep only those that exist on disk. A malformed index yields no lines (guarded by
+      # `|| true`), which falls through to the no-card `bad` below rather than a crash.
+      AC_FILES=""
+      while IFS= read -r _cf; do
+        [ -n "$_cf" ] && [ -f "$_cf" ] && AC_FILES="${AC_FILES:+$AC_FILES }$_cf"
+      done <<EOF
+$(jq -r --arg root "$AC_ROOT" 'to_entries[] | "\($root)/\(.value.location)/\(.key).json"' "$AC_INDEX" 2>/dev/null || true)
+EOF
+      AC_HIT=0
+      if [ -n "$AC_FILES" ]; then
+        # One jq pass over every card file: an `approval` card whose refs string-equal the handle on
+        # an `approves` rel. A no-match (or a malformed card making jq exit non-zero) is the NORMAL
+        # negative case, so the non-zero exit is benign and simply leaves AC_HIT at 0.
+        # shellcheck disable=SC2086
+        if jq -e -n --arg h "$AC_HANDLE" '
+             any(inputs;
+                 .kind == "approval"
+                 and ((.refs // []) | any(.rel == "approves" and .id == $h)))
+           ' $AC_FILES >/dev/null 2>&1; then
+          AC_HIT=1
+        fi
+      fi
+      if [ "$AC_HIT" = 1 ]; then
+        ok "approval-card: an approval card under $AC_ROOT approves spec handle '$AC_HANDLE'. $AC_BOUND" approval_card
+      else
+        bad "approval-card: no \`approval\` card under $AC_ROOT whose refs approve '$AC_HANDLE' — the spec/plan sign-off cadence must emit one (scripts/spine/cards.py approve). $AC_BOUND" approval_card
+      fi
+    fi
+  fi
+fi
+
+# 18. pr-evidence. Armed by the `pr_evidence` manifest key (read at the check-set above). The
+#     phase must carry docs/evidence/<phase>.md (before/expected/after per declared surface) and a
+#     pr-evidence.tsv record whose recorded sources AND source SET still match the current tree.
+#     The logic lives in scripts/invariants/pr-evidence-carriers.sh (called here, NOT registered in
+#     .invariants: that runner discards stdout and prints a pass-looking line, so an unarmed repo
+#     could not show SKIPPED). Exit map: 0 ok / 1 bad (obligation unmet) / 3 bad (CANNOT-RUN).
+#     bound:presence-only -- never that the evidence is true; the `run`-string axis is the python
+#     `check`'s job (CI), not this gate's.
+if [ "$RUN_PR_EVIDENCE" = 1 ]; then
+  PE_BOUND="bound:presence-only — evidence existence, structure, source content and source SET are checked; never that the evidence is true. The run-string axis is checked in CI, not here"
+  # `|| PE_RC=$?`, not a bare `X="$(...)"; PE_RC=$?`: the bare form aborts the whole gate under set -e
+  # on exit 1/3, so the red would never be printed (caught by the gate-level pr_evidence test).
+  PE_RC=0
+  PE_OUT="$(/bin/bash scripts/invariants/pr-evidence-carriers.sh 2>&1)" || PE_RC=$?
+  PE_OUT1="$(printf '%s' "$PE_OUT" | tr '\n' ' ')"
+  case "$PE_RC" in
+    0) ok "pr-evidence: ${PE_OUT1}. $PE_BOUND" pr_evidence ;;
+    1) bad "pr-evidence: obligation unmet — ${PE_OUT1}. $PE_BOUND" pr_evidence ;;
+    *) bad "pr-evidence: CANNOT RUN (exit $PE_RC, distinct from a violation) — ${PE_OUT1}. $PE_BOUND" pr_evidence ;;
+  esac
 fi
 
 # 13. sidelines. A side discovery -- something real that surfaced mid-phase and is not

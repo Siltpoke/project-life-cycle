@@ -124,7 +124,7 @@ def test_all_steps_closed_makes_a_bound_row_done_even_with_no_glyph() -> None:
 def test_the_active_list_is_what_makes_a_bound_row_doing() -> None:
     md = roadmap("Row A")
     out = sc.parse_roadmap(md, facts(binds_to="Row A", closed=(1,), active=("ci-line",)))
-    assert out["doing"] == ["Row A"]
+    assert _dn(out["doing"]) == ["Row A"]
     assert out["stations"]["ci-line"]["position"] == "1/3"
 
 
@@ -251,3 +251,8 @@ def test_the_stations_key_is_emitted_even_when_there_are_none() -> None:
     rm = sc.parse_roadmap(roadmap("Row A"))
     assert "stations" in rm and rm["stations"] == {}
     assert rm["station_facts_available"] is False
+
+
+def _dn(doing):
+    """`doing` entries are {name, what, weight, eta}; these legacy assertions only care about names."""
+    return [d["name"] for d in doing]

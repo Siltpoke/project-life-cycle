@@ -71,6 +71,72 @@ def test_read_anchor_has_no_pr_number_fallback():
     assert a is None, "read_anchor fell back to a PR number; that path is retired"
 
 
+def test_read_anchor_tolerates_trailing_comparison_fields():
+    """AC1 / variant 1 (the adopter-reported one): the comparison rows got folded INTO the
+    anchor line, so there are trailing `·` fields after the ts. The reader must still parse the
+    sha (and keep branch/ts) rather than returning None and letting SAVE-STATE fall to unverified."""
+    block = (
+        "> snapshot: HEAD %s · main · 2026-11-28T05:43:04Z · checkout unchanged · upstream unchanged\n"
+    ) % SHA_A
+    a = hr.read_anchor(block)
+    assert a is not None, "5-field-fold anchor returned None -> SAVE-STATE silently unverified"
+    assert a.sha == SHA_A
+    assert a.branch == "main"
+    assert a.taken_at == "2026-11-28T05:43:04Z"
+
+
+def test_read_anchor_tolerates_backtick_wrapped_sha():
+    """AC2 / variant 2: a backtick-wrapped sha — `HEAD ` is followed by a backtick, not
+    hex. The reader must unwrap it rather than failing the hex match."""
+    block = "> snapshot: HEAD `%s` · main\n" % SHA_A
+    a = hr.read_anchor(block)
+    assert a is not None, "backtick-wrapped sha returned None"
+    assert a.sha == SHA_A
+    assert a.branch == "main"
+
+
+def test_read_anchor_does_not_overmatch_trailing_prose():
+    """AC3 POSITIVE CONTROL: the new trailing-field tolerance must NOT accept a line that has
+    the `snapshot: HEAD <hex>` prefix but no field separator — just prose after the sha. Over-
+    matching here would manufacture a false anchor."""
+    block = "> snapshot: HEAD %s is not really an anchor, just prose\n" % SHA_A
+    assert hr.read_anchor(block) is None, "trailing tolerance over-matched a non-anchor line"
+
+
+def test_read_anchor_none_for_relabeled_no_token_line():
+    """AC4 BOUNDARY / variant 3: the relabel/no-token line carries no `snapshot:` token at
+    all, so the reader returns None BY DESIGN. The writer doc — not the reader — is its cover;
+    widening the anchoring token to a second spelling was rejected in the spec (Q1)."""
+    block = "> **Staleness anchor:** `HEAD %s · main · 2026-11-28T06:47Z · 21 behind`\n" % SHA_A
+    assert hr.read_anchor(block) is None
+
+
+def test_read_anchor_keeps_hyphenated_branch_and_ts():
+    """REGRESSION: the writer's own branch names contain hyphens (`feat/demo-...`),
+    and the ts is a hyphen-full ISO stamp. The lazy branch/ts groups must NOT split at the first
+    `-` inside either token -- a `-` separates fields only when space-delimited (` - `)."""
+    block = "> snapshot: HEAD %s · feat/demo-handoff-anchor-contract · 2026-11-28T05:43:04Z\n" % SHA_A
+    a = hr.read_anchor(block)
+    assert a is not None
+    assert a.sha == SHA_A
+    assert a.branch == "feat/demo-handoff-anchor-contract"
+    assert a.taken_at == "2026-11-28T05:43:04Z"
+
+
+def test_read_anchor_keeps_hyphenated_branch_in_folded_line():
+    """REGRESSION: the two deviations combined -- a hyphenated branch AND folded trailing
+    comparison fields. branch and ts stay correct; the trailing fields are discarded."""
+    block = (
+        "> snapshot: HEAD %s · feat/demo-handoff-anchor-contract · 2026-11-28T05:43:04Z"
+        " · checkout unchanged · upstream unchanged\n"
+    ) % SHA_A
+    a = hr.read_anchor(block)
+    assert a is not None
+    assert a.sha == SHA_A
+    assert a.branch == "feat/demo-handoff-anchor-contract"
+    assert a.taken_at == "2026-11-28T05:43:04Z"
+
+
 # ----------------------------------------------------------------- reconcile
 
 def _anchor(sha=SHA_A):
@@ -136,6 +202,39 @@ def test_upstream_ahead_when_origin_moved_past_the_anchor():
     assert up.outcome == "ahead"             # origin/main moved ahead of the anchor...
     assert up.subject_advance == 4
     assert rec.upstream_advance == 4         # ...so the SAVE is behind, which the tier says
+
+
+def test_reconcile_uses_default_branch_master_not_hardcoded_main():
+    """A master-named repo must compare the anchor against origin/master.
+
+    POSITIVE CONTROL: the fake has NO origin/main key and raises on any unexpected command,
+    so if reconcile still hardcoded origin/main this test errors instead of passing.
+    """
+    run = _fake_git({
+        **_IN_GIT,
+        "rev-parse --verify --quiet %s^{commit}" % SHA_A: (0, SHA_A),
+        "rev-parse --verify --quiet HEAD^{commit}": (0, SHA_A),
+        "rev-parse --verify --quiet origin/master^{commit}": (0, SHA_B),
+        "merge-base %s %s" % (SHA_A, SHA_B): (0, SHA_A),
+        "rev-list --count %s..%s" % (SHA_A, SHA_B): (0, "4"),
+        "rev-list --count %s..%s" % (SHA_A, SHA_A): (0, "0"),
+    })
+    rec = hr.reconcile(_anchor(), run, default_branch="master")
+    up = _row(rec, "upstream")
+    assert up.outcome == "ahead", up
+    assert rec.upstream_advance == 4
+
+
+def test_reconcile_default_branch_defaults_to_main():
+    """Regression: no default_branch arg keeps the historical origin/main behavior."""
+    run = _fake_git({
+        **_IN_GIT,
+        "rev-parse --verify --quiet %s^{commit}" % SHA_A: (0, SHA_A),
+        "rev-parse --verify --quiet HEAD^{commit}": (0, SHA_A),
+        "rev-parse --verify --quiet origin/main^{commit}": (0, SHA_A),
+    })
+    rec = hr.reconcile(_anchor(), run)
+    assert _row(rec, "upstream").outcome == "unchanged"
 
 
 def test_diverged_reports_both_counts():

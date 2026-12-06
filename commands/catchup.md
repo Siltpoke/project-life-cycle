@@ -12,12 +12,24 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/plc-python.sh" "${CLAUDE_PLUGIN_ROOT}/script
 
 `"$@"` is load-bearing, not boilerplate. `plc-python.sh` has always forwarded its own `"$@"`,
 but this block passed nothing, so `/catchup --refresh` was unreachable from the only surface a
-user has while being fully implemented one layer down. The one flag that exists:
+user has while being fully implemented one layer down. Two flags exist:
 
 - **`--refresh`** — additionally ask the real remote whether your local `origin/main` is still
   its tip, with one bounded, read-only `git ls-remote`. It fetches no objects and changes no
   ref. Default runs stay byte-offline, which is why the `remote` row normally reads
-  `not-attempted`. An unknown flag is **refused** (exit 2), never ignored.
+  `not-attempted`.
+- **`--full`** — emit the ROADMAP narrative verbatim. By DEFAULT the facts blob caps the
+  four narrative fields (`current`, each `mainline`/`backlog` row's `what`, each `mainline-done`
+  line) with a visible `… [+N chars · /catchup --full]` marker, because the blob is the card's
+  input and the wrapper `exec`s the script, so the whole thing crosses into context. Measured
+  2026-12-04: one backlog `what` was 11,369 chars and a 92-row roadmap produced an ~85 KB blob
+  that ate ~30% of a session on one run. The caps only shorten those fields — headers, counts,
+  ids, weight/eta and every structural line are untouched, so the card renders the same shape,
+  just with the per-entry prose bounded. Reach for `--full` only when a specific entry's full
+  text is the thing you came for; it does NOT reduce ROW COUNT (that is the adopter's
+  retention-drain concern, a separate lever from this renderer cap).
+
+An unknown flag is **refused** (exit 2), never ignored.
 
 (Prerequisite: `bash` on PATH — `plc-python.sh` is a shell wrapper that finds a working
 Python and runs the script through it, because on Windows a bare `python3` is often an App
@@ -182,8 +194,11 @@ Voice rules:
    was deliberately skipped, and it is why an offline run still exits zero. An
    `unverified` row IS a check that ran and could not conclude — surface its
    cause verbatim.
-4. "Last doing" is mechanical (from the digest); for the curated next-step +
-   what-NOT-to-retry, point at RESUME.md / `/recall <date>` for a specific recall.
+4. "Last doing" is mechanical (from the digest). The card shows two curated
+   lines from RESUME.md under the save-state — `next-step:` (the next step) and
+   `not-retry:` (what NOT to retry); render them as two short lines and omit
+   either when the blob lacks it. For the rest of the RESUME body, point at
+   RESUME.md / `/recall <date>` — do not paraphrase it onto the card.
 5. Gotchas: "don't re-hit" + consequence, no mechanism. Human-relevant only —
    never surface AI-facing memos (process reminders, mechanism notes); those
    stay in RESUME.md for the next session, not on this card.
@@ -220,6 +235,37 @@ is non-zero, so its absence means zero and nothing is rendered; do NOT invent a
 a card that is quietly short is worse than one that says what it missed, and the
 count is what makes the shortfall visible at all.
 
+**Multi-feature repos (roadmap-format 2) carry a `FEATURES:` block — render a
+tree per feature, NOT one flat arc.** When the blob's `ROADMAP:` section
+contains a `FEATURES:` sub-block, the repo has several features each with its own
+goal; the block's shape is:
+
+```
+  FEATURES:
+    F1 | <feature name> | <feature goal> [| deps: F2, F3]
+      mainline (n):
+        - F1.1 <station> | what | weight | eta
+      backlog (n):
+        - … | … | … | …
+```
+
+Render **each feature as its own small tree**: a feature line `🌲 F1 <name> —
+<goal>`, then that feature's Future / Backlog underneath it (the same
+table/fisheye rules below, applied per feature), one tree after another — never
+collapsed into a single mainline table. The repo-level focal `doing` row still
+comes from the top-level block as usual; place it under its feature by matching
+its `F1.1` id prefix (every row now leads with that id). `deps: …`, when present,
+is shown as a plain note on the feature line. When the facts blob also carries a
+`feature-flow:` block (it appears only if some feature declares deps), render one
+extra line from it, **in the reader's language**, e.g. `🔗 doable now by deps: 🌲 F2,
+F4 (upstream done) · blocked: F3 (needs F2)` — the `ready:` ids are the features whose
+declared dependencies are all satisfied, each `blocked:` id names its unmet upstream;
+a `ready: —` is stated honestly as nothing doable by dependency. This is a listing of
+what the dependencies allow, never a pick: do not word it as a recommendation or a next-step pick —
+choosing among the doable ones is the reader's call. No `feature-flow:` block → render
+nothing for this. A `ROADMAP.md` with **no** `FEATURES:` block is
+format 1 — render exactly as before, the single-arc fisheye below.
+
 When present, render it as a **fisheye**: the whole arc stays visible, but
 only the item nearest the reader's current position gets expanded. Distance
 from focus decides how much detail survives — the further an item is from
@@ -245,7 +291,7 @@ from focus decides how much detail survives — the further an item is from
    station-level count, and reach for the theme-level one only when naming the
    arcs. (They never render in "Future"; a finished station is not work
    ahead.)
-3. **Doing** — the focal item, expanded: its name, a one-line "what," and the
+3. **Doing** — the focal item, expanded (the blob's `doing-what:` line carries the "what"): its name, a one-line "what," and the
    single next step. Mark it with exactly ONE asymmetric focus glyph (`▶`)
    in the left column — the glyph alone signals "you are here"; do not
    append a "you are here" text tag to the focal row (that wording lives at

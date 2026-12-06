@@ -108,6 +108,28 @@ I am <task>, in <phase>.                             ← core 1
 - BL-<id> <class> · <behavior> · carrier <path::name> · baseline <recorded|not>
 ```
 
+### The anchor line — exact form
+
+The `snapshot:` line is the one line in the snapshot that is **read back by code** (`/catchup`'s
+`read_anchor`), so its form is a contract, not prose. Four rules — all measured against real
+`RESUME.md` files where a hand-assembled line silently became "no anchor" and `/catchup` reported
+SAVE-STATE as `unverified`:
+
+1. **Paste it verbatim from the module.** Check 5 below runs `handoff_reconcile.py`, which
+   **prints the `snapshot:` line itself**. Copy that line as-is. Do not hand-assemble it from the
+   three field values — a hand-assembled line is where every deviation below comes from.
+2. **The comparison rows go on their OWN lines, below the anchor** — never folded into it. The
+   module prints them as separate lines already. A line such as
+   `snapshot: HEAD <sha> · <branch> · <ts> · checkout unchanged · upstream unchanged` is the
+   fold mistake: everything after the ts is a comparison row that belongs on its own line.
+3. **The sha is bare** — `HEAD <sha>`, never `` HEAD `<sha>` ``. No backticks around it.
+4. **The literal field label is `snapshot:`.** In the illustrative block above, `← staleness
+   anchor (core 3)` is a margin annotation describing the line, **not** the field name — do not
+   write `**Staleness anchor:** …`. The reader anchors on the `snapshot:` token; a relabeled line
+   carries no such token and is read as "no handoff" (the reader tolerates a folded line and a
+   backtick-wrapped sha, but it deliberately does NOT widen to a second label spelling — so this
+   one is yours to get right here).
+
 The snapshot **replaces** the prior one in `RESUME.md` — it does not append, so the hot file the
 SessionStart hook loads stays a single small moment. (RESUME is the current moment; history lives in the
 journal.) But the outgoing snapshot is **not discarded**: immediately before the overwrite it is

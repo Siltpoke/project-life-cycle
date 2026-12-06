@@ -27,6 +27,7 @@ ID_INTEGRITY = INV / "station-id-integrity.sh"
 DEPS = INV / "station-deps-acyclic.sh"
 NO_POS = INV / "no-stored-position.sh"
 PLACEMENT = INV / "roadmap-station-blocks-placement.sh"
+FEATURE_DEPS = INV / "feature-deps-acyclic.sh"
 
 RULE_OWNER = {
     "steps-lower-bound": ID_INTEGRITY,
@@ -41,9 +42,11 @@ RULE_OWNER = {
     "deps-resolve": DEPS,
     "no-stored-position": NO_POS,
     "block-placement": PLACEMENT,
+    "feature-deps-resolve": FEATURE_DEPS,
+    "feature-deps-acyclic": FEATURE_DEPS,
 }
 
-ALL_VALIDATORS = [ID_INTEGRITY, DEPS, NO_POS]
+ALL_VALIDATORS = [ID_INTEGRITY, DEPS, NO_POS, FEATURE_DEPS]
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
 

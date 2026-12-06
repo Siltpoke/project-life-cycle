@@ -1,0 +1,5 @@
+{
+  "valid": false,
+  "rule": "feature-deps-resolve",
+  "why": "F2 depends on F9, which no feature header declares."
+}

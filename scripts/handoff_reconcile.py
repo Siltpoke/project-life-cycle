@@ -30,13 +30,33 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Optional
 
-# `/handoff` writes: `snapshot: HEAD <sha> · <branch> · <iso-ts>` (handoff-snapshot.md:69).
-# The separator is U+00B7 MIDDLE DOT. Accept a plain `-` or `|` too, so a handoff that lost its
-# non-ASCII punctuation in transit still parses rather than silently becoming "no anchor".
+# `/handoff` writes: `snapshot: HEAD <sha> · <branch> · <iso-ts>` (handoff-snapshot.md), one
+# line, assembled by handoff_reconcile.py and meant to be pasted verbatim. The separator is
+# U+00B7 MIDDLE DOT; accept a plain `-` or `|` too, so a handoff that lost its non-ASCII
+# punctuation in transit still parses. Two real-world deviations are tolerated, because
+# the author does not always paste verbatim and the alternative is a silent "no anchor":
+#   (1) trailing `· …` comparison fields folded into the line after the ts — captured branch/ts
+#       stay correct, the trailing text is discarded;
+#   (2) a backtick-wrapped sha.
+# Both keep the `snapshot: HEAD` token the reader anchors on. NOT tolerated: a line with no
+# `snapshot:` token at all (e.g. a relabeled `**Staleness anchor:**` line) — widening the
+# anchoring token to a second spelling risks false matches, so that variant is the writer doc's
+# job (handoff-snapshot.md), not the reader's.
+#
+# Separators between fields: a `·`/`|` with optional surrounding space, OR a `-` that is
+# surrounded by whitespace (` - `). The `-` must be space-delimited, for two reasons that are the
+# same bug seen twice: (a) an ISO timestamp is full of `-` (`2026-11-28`), and (b) so is a real
+# branch name (`feat/demo-handoff-anchor-contract`). If a bare `-` could separate fields, a
+# lazy `branch`/`ts` would split at the FIRST dash inside such a token and the trailing group would
+# then rescue the bad split — measured: branch captured `feat/demo`, ts captured `handoff-…`.
+# A handoff that lost its middle-dots writes ` - ` (spaced), so requiring the spaces costs nothing.
+# The trailing-fields group likewise keys on `·`/`|` only.
+_SNAPSHOT_SEP = r"(?:\s*[·|]\s*|\s+-\s+)"
 _SNAPSHOT_RE = re.compile(
-    r"snapshot:\s*HEAD\s+(?P<sha>[0-9a-fA-F]{7,40})"
-    r"(?:\s*[·|-]\s*(?P<branch>[^·|\n]+?)"
-    r"(?:\s*[·|-]\s*(?P<ts>[^·|\n]+?))?)?\s*$",
+    r"snapshot:\s*HEAD\s+`?(?P<sha>[0-9a-fA-F]{7,40})`?"
+    r"(?:" + _SNAPSHOT_SEP + r"(?P<branch>[^·|\n]+?)"
+    r"(?:" + _SNAPSHOT_SEP + r"(?P<ts>[^·|\n]+?))?)?"
+    r"(?:\s*[·|][^\n]*)?\s*$",
     re.MULTILINE,
 )
 
@@ -311,8 +331,14 @@ def _compare(run_git, anchor_sha: str, subject_rev: str, check: str, timeout: fl
                merge_base=mb.out, subject_sha=s.out)
 
 
-def reconcile(anchor: Anchor, run_git, *, refresh: bool = False, timeout: float = 5.0) -> Reconciliation:
-    """Compare the anchor against the checkout and against `origin/main`, and say so per row.
+def reconcile(anchor: Anchor, run_git, *, refresh: bool = False, timeout: float = 5.0,
+              default_branch: str = "main") -> Reconciliation:
+    """Compare the anchor against the checkout and against `origin/<default_branch>`, and say so per row.
+
+    `default_branch` is the remote's real default (resolved by the caller, e.g.
+    `session_card._default_remote_branch`); it defaults to `main` so a caller that does not
+    pass it keeps the historical behaviour. A `master`-named repo must compare against
+    `origin/master`, not a hardcoded `origin/main`.
 
     Two comparisons, not one: `checkout` answers "did my tree move", `upstream` answers "did
     the upstream move". Reporting only one of them is how the card could call a save `fresh` while
@@ -326,13 +352,14 @@ def reconcile(anchor: Anchor, run_git, *, refresh: bool = False, timeout: float 
 
     rows = [
         _compare(run_git, anchor.sha, "HEAD", "checkout", timeout),
-        _compare(run_git, anchor.sha, "origin/main", "upstream", timeout),
+        _compare(run_git, anchor.sha, "origin/%s" % default_branch, "upstream", timeout),
     ]
     upstream = rows[1]
     upstream_advance = None if upstream.outcome == "unavailable" else upstream.subject_advance
 
     if refresh:
-        rows.append(_refresh_remote(run_git, timeout, local_ref_sha=upstream.subject_sha))
+        rows.append(_refresh_remote(run_git, timeout, local_ref_sha=upstream.subject_sha,
+                                    default_branch=default_branch))
     else:
         age = _fetch_age(git_dir.out)
         rows.append(Row("remote", "not-attempted",
@@ -341,7 +368,7 @@ def reconcile(anchor: Anchor, run_git, *, refresh: bool = False, timeout: float 
     return Reconciliation(rows=rows, upstream_advance=upstream_advance)
 
 
-def _refresh_remote(run_git, timeout: float, *, local_ref_sha) -> Row:
+def _refresh_remote(run_git, timeout: float, *, local_ref_sha, default_branch: str = "main") -> Row:
     """The ONLY path allowed to touch the network. Bounded, read-only, mutates no ref.
 
     THIS ROW COMPARES A DIFFERENT PAIR than the other two, and the gloss says so. `checkout` and
@@ -355,7 +382,8 @@ def _refresh_remote(run_git, timeout: float, *, local_ref_sha) -> Row:
     direction the mechanism cannot establish -- the claim-wider-than-mechanism shape this repo
     keeps paying for. The five-word vocabulary the spec fixes is for the two anchor rows.
     """
-    r = run_git(["ls-remote", "--heads", "origin", "refs/heads/main"], timeout=timeout)
+    ref = "refs/heads/%s" % default_branch
+    r = run_git(["ls-remote", "--heads", "origin", ref], timeout=timeout)
     if not r.ok:
         # 124 is this module's own timeout code (see run_git), and it is surfaced as the status
         # rather than reworded, so a hung remote and a rejected connection stay distinguishable.
@@ -363,19 +391,19 @@ def _refresh_remote(run_git, timeout: float, *, local_ref_sha) -> Row:
     tip = ""
     for ln in r.stdout.split("\n"):
         parts = ln.split()
-        if len(parts) >= 2 and parts[1] == "refs/heads/main":
+        if len(parts) >= 2 and parts[1] == ref:
             tip = parts[0]
             break
     if not tip:
         return Row("remote", "unavailable",
-                   cause="the remote reported no refs/heads/main")
+                   cause="the remote reported no %s" % ref)
     if local_ref_sha and tip == local_ref_sha:
         return Row("remote", "unchanged",
-                   cause="real remote matches your local origin/main")
+                   cause="real remote matches your local origin/%s" % default_branch)
     return Row("remote", "differs", subject_sha=tip,
-               cause="real remote is %s, your local origin/main is %s — "
+               cause="real remote is %s, your local origin/%s is %s — "
                      "direction not established (that would need a fetch)"
-                     % (tip[:12], (local_ref_sha or "unknown")[:12]))
+                     % (tip[:12], default_branch, (local_ref_sha or "unknown")[:12]))
 
 
 def files_changed(run_git, rng, *, timeout: float = 5.0):

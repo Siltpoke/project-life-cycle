@@ -246,6 +246,72 @@ Named, because a format whose gaps are unwritten gets trusted for things it cann
 
 ---
 
+## Format 2 — the feature layer (optional)
+
+A repo that carries several independent features, each with its own goal, may opt into
+**format 2**. A file with no marker is format 1 and is parsed exactly as before; format 2 is
+additive and nothing above this section changes for it.
+
+```markdown
+<!-- roadmap-format: 2 -->
+# Roadmap — <repo>
+
+**vision** <repo goal>
+**current** <may name a station such as F1.2>
+
+## ✅ Done          <!-- repo level, unchanged -->
+
+## 🌲 F1 <feature name> — <this feature's goal>
+<!-- id: F1 ; deps: — -->
+### 🛣 F1 mainline
+| work | what | weight | eta |
+|---|---|---|---|
+| F1.1 <station name> | … | 🔴 big | ~1 session |
+### 🗂 F1 backlog
+| work | what | weight | eta |
+|---|---|---|---|
+
+## 🌲 F2 <feature name> — <goal>
+<!-- id: F2 ; deps: F1 -->
+### 🛣 F2 mainline
+…
+```
+
+(Column labels are illustrative — the parser reads by position, not by header text, so an
+adopter's own labels in any language are fine; the examples here stay ASCII because this
+reference file ships with the skill.)
+
+The contract:
+
+- **Marker.** The first `<!-- roadmap-format: N -->` in the file selects the format. Absent
+  means 1. Only `2` has a reader besides 1.
+- **Feature header.** `## 🌲 F<n> <name> — <goal>`; the text after the em-dash is that
+  feature's own goal.
+- **Id and deps live in an HTML comment** directly under the header:
+  `<!-- id: F1 ; deps: F2, F3 -->`. Deps are comma-separated and trimmed; `—` or an empty
+  value means no dependencies. The comment's `id` is authoritative over the header's `F<n>`;
+  a mismatch is not reported by format 2.
+- **Feature deps are validated** by `scripts/invariants/feature-deps-acyclic.sh`
+  (marker-gated: a format-1 file is never parsed). Rules: every dep id must resolve to a
+  declared `## 🌲` feature (`feature-deps-resolve`), and the feature graph must be acyclic,
+  transitively and including self-loops (`feature-deps-acyclic`; one id on the cycle is
+  named, not the whole path). **No-deps is an empty value or `—`, NEVER `none`.** This
+  differs from the station layer, where `depends-on:` requires the literal `none`: the
+  feature reader keeps every non-empty token except `—`, so `deps: none` is a dependency on
+  a feature named `none`, which is dangling and is flagged.
+- **Nested tables.** Inside a feature, mainline and backlog drop one level to `### 🛣` and
+  `### 🗂`. A table's boundary is the next `###` (or the next `##`).
+- **Station ids.** The name column of every row leads with `F<n>.<m>` (`F1.1`). The parser
+  stores it as the row's `id` and keeps the prefix in `name`.
+- **Four columns, still.** No fifth column — a table that declares anything but four is
+  unreadable, in format 2 as in format 1. The feature layer is expressed only by `##`/`###`
+  nesting and the comment. Columns are read by position, not by header words.
+- **Parsed shape.** `features: [{id, name, goal, deps, mainline, backlog}]`; the top-level
+  `mainline` / `backlog` are the union of all features' rows in file order, and
+  `format_version: 2` appears only on format-2 output.
+
+---
+
 ## Fixtures
 
 `roadmap-format/fixtures/` holds `NN-name/input.md` + `expected.json` pairs. `valid/`

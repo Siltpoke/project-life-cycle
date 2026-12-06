@@ -1,0 +1,92 @@
+# REFERENCE workflow -- adopters copy this. It ALSO runs in this repo's own CI as a
+# dogfood: the repo's primary enforcement is the local close-gate, and this adds the one axis
+# the local gate does not check -- the evidence run-string -- server-side. To get "every PR" enforcement, make the
+# `pr-evidence` job below a REQUIRED status check and enable branch protection with
+# "Include administrators". Without that, evidence is advisory (see
+# skills/project-lifecycle/references/pr-evidence.md, "Enforcement reach").
+#
+# Minimal on purpose: no browser, no media generation (that is v2). It re-runs the
+# recorder's freshness check against the committed `.claude/pr-evidence.tsv` and the
+# real checked-out sources.
+#
+# HONEST RESIDUAL: a required check that runs PR-authored code can be weakened by that PR.
+# This workflow pins the CHECKER (scripts/control/) from the BASE ref, so a PR editing the
+# recorder cannot weaken it. It cannot pin ITSELF: a PR that edits this workflow file
+# is judged by the PR's own version of it. Adopters should also CODEOWNERS-protect this
+# workflow and scripts/control/. Limitation (v1): any fresh docs/evidence/*.md in the PR
+# satisfies the check, even for an unrelated phase; deriving the obligation per changed
+# surface is v2. The first PR that adds the recorder has no base copy of the CHECKER to pin;
+# the job detects that (recorder absent in BASE) and PASSES as a bootstrap, since there is
+# nothing a PR could weaken yet. Once merged, BASE carries the recorder and every later PR is
+# pinned from it normally.
+name: pr-evidence-required-check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so base...head is real
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Check PR evidence freshness
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -u -o pipefail
+          # Checkout is the PR merge ref, so evidence/source files checked are those of the
+          # merge result; the diff below uses the PR head, listing what the PR itself touched.
+          # Pin the checker from BASE (recorder + its freshness helper) so the PR cannot edit it.
+          # git archive SUCCEEDS even when BASE has scripts/control without the recorder, so test
+          # the recorder FILE itself -- not just the directory -- to detect the bootstrap case.
+          pin="$RUNNER_TEMP/pinned"; mkdir -p "$pin"
+          git archive "$BASE_SHA" scripts/control 2>/dev/null | tar -x -C "$pin" || true
+          checker="$pin/scripts/control/pr_evidence_emit.py"
+          if [ ! -f "$checker" ]; then
+            # BOOTSTRAP: BASE carries no recorder to pin, so there is nothing a PR could weaken.
+            # This is the PR that first ADDS the recorder. Pass; once merged, BASE carries it and
+            # every later PR is pinned from BASE normally.
+            echo "BOOTSTRAP: base ref has no recorder (scripts/control/pr_evidence_emit.py) to pin; this is the PR that adds it. Passing."
+            exit 0
+          fi
+          # --- ADOPTER-CUSTOMIZABLE: how to find this PR's phase + evidence file. ---
+          # Default: the evidence files the PR touched under docs/evidence/<phase>.md.
+          files=$(git diff --name-only --diff-filter=AM "$BASE_SHA...$HEAD_SHA" -- 'docs/evidence/*.md')
+          # --- end customizable part ---
+
+          if [ -z "$files" ]; then
+            # No evidence file. Legitimately exempt only via a whole-line categorized SKIP
+            # added to the branch JOURNAL in this PR (same enum as the local gate).
+            # security-embargo work runs in a private advisory fork where checks do not run
+            # (pr-evidence.md); this only covers the public redacted PR.
+            # The match is deliberately strict (no CRLF / trailing space): it fails closed and
+            # is stricter than the local gate on purpose.
+            # Capture first, then here-string: no upstream process to take SIGPIPE under pipefail.
+            journal_diff="$(git diff "$BASE_SHA...$HEAD_SHA" -- 'docs/journal.d/*')"
+            if grep -Eq '^\+SKIP: pr-evidence -- (security-embargo|hotfix|no-observable-surface)$' <<<"$journal_diff"; then
+              echo "categorized SKIP: pr-evidence found in the journal diff; check passes"
+              exit 0
+            fi
+            echo "FAIL: no docs/evidence/<phase>.md in this PR and no categorized SKIP: pr-evidence journal line"
+            exit 1
+          fi
+
+          rc=0
+          while IFS= read -r f; do
+            phase=$(basename "$f" .md)
+            echo "== $f (phase $phase)"
+            # exit 0 = fresh; non-zero = stale/missing/malformed -> fail the required check
+            python3 "$checker" check "$f" --phase "$phase" --root "$PWD" || rc=1
+          done <<< "$files"
+          exit $rc

@@ -52,11 +52,22 @@ committed vs written-local.
    network; the row about the real remote reads `not-attempted` by design. The same module is what
    `/catchup` reads the anchor back with, so the writer and the reader cannot drift apart. See
    `handoff-snapshot.md` §"Generation-time self-validation".
-3. **Archive, then write RESUME.md.** First, if `RESUME.md` exists and is non-empty, prepend its outgoing
-   snapshot verbatim (newest-first, `---`-separated) to the cold sibling `RESUME-archive.md` — never loaded
-   by the SessionStart hook, so history accrues at zero context cost. THEN overwrite (not append) the root
-   `RESUME.md` with the MOMENT-tense snapshot. See `handoff-snapshot.md` §"Archive-before-overwrite" and
-   §"The snapshot schema" (rendered shape).
+3. **Rotate only on new state, then archive + write RESUME.md.** FIRST decide whether this session
+   produced new session-grounded state — a changed current task/phase or next action, or any non-absent
+   progressive field (a real decision, a what-NOT-to-retry, a blocker, a gotcha). This is a **judgment,
+   not `git status`**: a clean tree can still have produced a real decision, and a dirty tree can have
+   produced nothing durable (the "is there new state?" question has no mechanical oracle, so it lives
+   here as the command's own precondition, never as a close-gate line). If there is **no** new state —
+   every progressive field would be marked absent AND the core fields are unchanged from the current
+   `RESUME.md` — then do NOT rotate and do NOT overwrite: report `snapshot unchanged — not rotated`
+   with the checkable basis (which progressive fields are absent, and that the core matches the existing
+   snapshot), and stop at this step. `RESUME-archive.md` gains no entry and `RESUME.md` is left
+   byte-for-byte, so running `/handoff` in a session that produced nothing cannot replace a fuller
+   snapshot with an emptier one. **Otherwise** (new state exists): if `RESUME.md` exists and is non-empty,
+   prepend its outgoing snapshot verbatim (newest-first, `---`-separated) to the cold sibling
+   `RESUME-archive.md` — never loaded by the SessionStart hook, so history accrues at zero context cost.
+   THEN overwrite (not append) the root `RESUME.md` with the MOMENT-tense snapshot. See
+   `handoff-snapshot.md` §"Archive-before-overwrite" and §"The snapshot schema" (rendered shape).
 4. **Conditional journal FACT.** Append a FACT to `docs/journal.d/<date>-<branch-slug>.md` ONLY if the
    session produced a non-derivable decision/gotcha; else skip silently. See `handoff-snapshot.md`
    §"The conditional journal FACT".

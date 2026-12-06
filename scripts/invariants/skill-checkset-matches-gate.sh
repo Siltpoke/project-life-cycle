@@ -67,6 +67,7 @@ SKILL_IDS="$(
   /usr/bin/awk '
     /\| # \| Check \| Mode \|/ { intable=1; next }
     intable && /^[[:space:]]*\|[-| ]+\|[[:space:]]*$/ { next }
+    intable && /^<!-- \/?plc-add:[^ ]* -->$/ { next }   # a declared plc-add region may sit inside the table (skill-reconstruction.sh)
     intable && !/^[[:space:]]*\|/ { exit }
     intable { print }
   ' "$SKILL" |

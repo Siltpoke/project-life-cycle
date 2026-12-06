@@ -94,6 +94,7 @@ class Fixture:
         ]
         self.write_d1 = True
         self.write_d2 = True
+        self.extra_manifest: list[str] = []  # raw extra header/comment lines (plc-add declarations)
 
     def pin(self, data: bytes) -> str:
         p = self.root / "_preimage.tmp"
@@ -121,6 +122,7 @@ class Fixture:
             "# skill-file: SKILL.md",
             "# columns (tab-separated): block_id  dest_file  insert_order  pointer_line",
         ]
+        lines.extend(self.extra_manifest)
         for bid, dest, order, ptr in self.rows:
             lines.append("\t".join([bid, dest, order, ptr]))
         manifest = self.root / "manifest.tsv"
@@ -423,3 +425,63 @@ def test_real_skill_and_shipped_manifest_pass():
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PASS" in r.stdout
+
+
+# --- plc-add regions: declared post-move additions ------------------------------
+
+ADD_OPEN = "<!-- plc-add:row -->\n"
+ADD_CLOSE = "<!-- /plc-add:row -->\n"
+DECL = "# plc-add: row -- a genuine post-move addition\n".rstrip("\n")
+
+
+def _with_add(f: Fixture, body: bytes, wrapped: bool = True, at: bytes = b"line B middle\n") -> None:
+    """Insert `body` (optionally wrapped in a plc-add region) before the `at` line of the slim SKILL."""
+    block = (ADD_OPEN.encode() + body + ADD_CLOSE.encode()) if wrapped else body
+    f.skill = f.skill.replace(at, block + at, 1)
+
+
+def test_wrapped_and_declared_addition_passes(tmp_path):
+    """A genuine new line inside a declared plc-add region vanishes from the reconstruction -> 0."""
+    f = Fixture(tmp_path)
+    _with_add(f, b"a brand new row\n")
+    f.extra_manifest = [DECL]
+    r = f.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PASS" in r.stdout
+
+
+def test_unwrapped_addition_fails_on_cmp(tmp_path):
+    """(a) New content outside any marker -> reconstruction has an extra line -> cmp FAIL."""
+    f = Fixture(tmp_path)
+    _with_add(f, b"a brand new row\n", wrapped=False)
+    r = f.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "does NOT match" in r.stdout
+
+
+def test_wrapped_but_undeclared_addition_fails_audit(tmp_path):
+    """Marker present in SKILL.md, no manifest declaration -> audit FAIL naming the id."""
+    f = Fixture(tmp_path)
+    _with_add(f, b"a brand new row\n")
+    r = f.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "plc-add" in r.stdout and "row" in r.stdout and "undeclared" in r.stdout.lower()
+
+
+def test_declared_but_absent_addition_fails_audit(tmp_path):
+    """Manifest declares an id no SKILL.md region carries -> audit FAIL (vice-versa side)."""
+    f = Fixture(tmp_path)
+    f.extra_manifest = [DECL]
+    r = f.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "plc-add" in r.stdout and "row" in r.stdout
+
+
+def test_wrapping_preexisting_content_to_hide_a_deletion_fails(tmp_path):
+    """(b) In-blob content wrapped + declared -> reconstruction has a gap -> cmp FAIL."""
+    f = Fixture(tmp_path)
+    f.skill = f.skill.replace(b"line B middle\n", (ADD_OPEN + "line B middle\n" + ADD_CLOSE).encode(), 1)
+    f.extra_manifest = [DECL]
+    r = f.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "does NOT match" in r.stdout

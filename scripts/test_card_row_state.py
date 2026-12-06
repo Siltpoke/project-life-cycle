@@ -137,7 +137,7 @@ F4 = _roadmap([
 def test_f4_a_doing_glyph_leading_the_name_cell_is_the_focal_station():
     """F4. Existing behavior, pinned so it cannot regress."""
     parsed = sc.parse_roadmap(F4)
-    assert parsed["doing"] == ["Station five"]
+    assert _dn(parsed["doing"]) == ["Station five"]
     assert _names(F4) == ["Station six"]
 
 
@@ -154,7 +154,7 @@ def test_f5_a_doing_glyph_wins_when_both_glyphs_sit_on_one_row():
     one band - not in doing AND in Future, which would be a second focus
     marker."""
     parsed = sc.parse_roadmap(F5)
-    assert parsed["doing"] == [f"Station seven {_DONE} partially closed"]
+    assert _dn(parsed["doing"]) == [f"Station seven {_DONE} partially closed"]
     assert _names(F5) == []
 
 
@@ -557,3 +557,8 @@ def test_no_acceptance_path_in_this_file_reads_the_live_roadmap():
     # string it forbids - otherwise the check could only ever fail.
     live = "docs/" + "ROADMAP" + ".md"
     assert live not in src
+
+
+def _dn(doing):
+    """M163: `doing` entries are {name, what, weight, eta}; these legacy assertions only care about names."""
+    return [d["name"] for d in doing]

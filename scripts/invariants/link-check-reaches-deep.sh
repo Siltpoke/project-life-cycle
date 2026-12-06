@@ -120,7 +120,7 @@ cd "$HERE"
 git ls-files '*.md' | sort > "$TMP/ac1-tracked.txt"
 git ls-files 'docs/archive/*.md' 'docs/archive/**/*.md' | sort > "$TMP/ac1-archive.txt"
 comm -23 "$TMP/ac1-tracked.txt" "$TMP/ac1-archive.txt" > "$TMP/ac1-expected.txt"
-"$LYCHEE" $LYCHEE_ARGS_COMMON --dump-inputs "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" 2>/dev/null \
+"$LYCHEE" $LYCHEE_ARGS_COMMON --dump-inputs "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" "$LYCHEE_TARGET_GITHUB" 2>/dev/null \
   | /usr/bin/grep '\.md$' | sort -u > "$TMP/ac1-matched-raw.txt"
 
 # --- NESTED WORK TREES ARE NOT PART OF THIS TREE'S LINK SURFACE ------------------------------
@@ -268,7 +268,7 @@ echo "ok $NAME: scan reaches all $expected_n tracked markdown files outside docs
 # fires and the temp file leaks. The EXIT trap set at the top of the script owns cleanup, and
 # the report lives inside $TMP so that one trap already covers it.
 report="$TMP/lychee-report.json"
-"$LYCHEE" $LYCHEE_ARGS_COMMON --format json "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" > "$report" 2>/dev/null || true
+"$LYCHEE" $LYCHEE_ARGS_COMMON --format json "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" "$LYCHEE_TARGET_GITHUB" > "$report" 2>/dev/null || true
 jq -e 'has("error_map")' "$report" >/dev/null || {
   echo "FAIL $NAME: lychee's JSON has no error_map key -- the schema changed."
   echo "  Refusing to report a verdict computed from a shape this version does not emit."

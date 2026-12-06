@@ -12,6 +12,32 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 Nothing yet.
 
+## [5.2.0] - 2026-12-05
+
+### Added
+
+- **A ROADMAP can describe several features, each with its own goal.** Mark `docs/ROADMAP.md` with `<!-- roadmap-format: 2 -->` and group work under one `## 🌲 F1 <name> — <goal>` section per feature, each with its own tables and hierarchical ids (`F1`, `F1.1`); `/catchup` then renders one tree per feature instead of a single flat list. The grammar is in `references/roadmap-format.md`. A ROADMAP without the marker is read exactly as before.
+- **Feature dependencies are checked, and `/catchup` shows what is doable now.** In a format-2 ROADMAP a feature can declare `<!-- deps: … -->`. A close-gate check rejects a dependency on a feature that does not exist or one that forms a cycle, and `/catchup` lists which features are doable now and which are blocked, and by what. It is a listing derived from the declared dependencies, never an invented "next" pick. A ROADMAP that declares no dependencies shows nothing new.
+- **A phase plan can carry a six-field execution contract per step.** Each step declares `risk`, `careful`, `decide-solo`, `ask-first`, `tests` and `no-regress`, defined in `references/exec-contract.md`. An opt-in, phase-mode close-gate check, armed by the `exec-contract: required` policy key, verifies that the plan carries the block. It checks that the labels are present, not that they are true. With the key unset, nothing changes.
+- **Spec and plan sign-offs can be recorded as decision cards, and a gate can require one.** A new append-only decision-card store, `scripts/spine/cards.py`, records cards with an id, kind, body, references and provenance; its `approve` command records an approval card at spec or plan sign-off (`references/decision-cards.md`). Writes are serialized with a file lock, so concurrent writers cannot drop each other's entries. An opt-in, phase-mode close-gate check, armed by the `decision-cards: required` policy key, fails a phase whose spec has no approval card. It checks presence only: a recorded card is not proof that a person signed off. With the key unset, nothing changes.
+- **A report-only "is there enough proof?" oracle, per acceptance criterion.** `scripts/control/proof_emit.py` records a proof card whose outcome is derived in code from a real command run, never asserted by the caller, and `scripts/control/proof_oracle.py` reports `proven` or `not-yet` for each acceptance criterion. A proof reads `not-yet` again once the command it proved has changed. A shadow gate records what a fail-closed gate would have decided without blocking anything; its thresholds are in `references/proof-gate-shadow.md`. Stated limits: it does not notice "same command, changed code", and it cannot tell that a passing test asserts nothing. Everything here reports; nothing blocks.
+- **A pull request can be required to carry before / expected / after evidence.** An evidence file declares which surfaces a change touches (ui, behavior, debug, performance, data, api, refactor, security, infra, docs) and gives one before / expected / after block for each; a content fingerprint of its sources makes the evidence read stale once those sources change. An opt-in close-gate check, armed by the `pr_evidence` manifest key, enforces it locally, and a reference GitHub Action and a PR template ship with it (`references/pr-evidence.md`). It proves the evidence is present and fresh, never that it is true, and only a server-side required check with branch protection enforces it on every pull request.
+- **A new reference on regression safety: prove the old behavior survived the change.** `references/regression-safety.md` gives guidance for the three moments it matters (refactor, new feature, debug) and points at the existing primitives instead of adding a new gate. Its two load-bearing items are a real-data differential (run the old and the new code on the same inputs and compare) and using mutation score, not coverage, as the accept-signal for AI-written tests on critical paths. Guidance only: nothing records whether the differential was run.
+
+### Changed
+
+- **Research and brainstorm consult your references log before surveying the web.** When the `references-log` key is set, the research protocol searches your prior analyses first and surveys the web only for the angles the log does not already cover. With the key unset, research goes straight to the web survey as before.
+
+### Fixed
+
+- **`/catchup` no longer floods the conversation with a huge facts blob.** The card renders small, but the facts it is built from were printed in full, every long roadmap and backlog line verbatim, and that whole blob entered the session's context before the card was drawn, so a single `/catchup` could use up a large share of a session. Long narrative fields are now capped as they are emitted, with a visible `… [+N chars · /catchup --full]` marker, and the new `--full` flag restores the verbatim output. Counts, ids and the ROADMAP grammar are unchanged. This caps the width of each row, not the number of rows.
+- **`/catchup` reads the handoff anchors that `/handoff` actually writes.** The save-state reader expected one exact anchor-line shape, but real `RESUME.md` files vary (comparison fields on the same line, a commit id wrapped in backticks, a relabelled anchor line), so a current, correct handoff read as "no handoff" and the card showed `unverified`. The reader now accepts those variants, and `references/handoff-snapshot.md` pins the exact anchor-line form `/handoff` should write.
+- **`/catchup` works in repositories whose default branch is not `main`.** The card assumed `origin/main`, so a repository whose default branch is `master` produced an empty or wrong card. It now resolves the remote's real default branch once and uses it everywhere.
+- **The `/catchup` card shows more of your handoff.** The focal in-progress row now carries the one-line "what" its contract promised, and the card surfaces the curated `next:` and `not-retry:` lines from `RESUME.md` instead of hiding them whenever no session digest exists.
+- **`/handoff` no longer replaces a full snapshot with an emptier one when nothing changed.** Running `/handoff` in a session that produced no new state, such as a freshly cleared one, used to archive a solid snapshot and overwrite it with one whose fields were all empty. It now leaves `RESUME.md` untouched in that case and reports `snapshot unchanged — not rotated`, with the reason.
+- **A close-gate check no longer intermittently reports a present row as missing.** One invariant read its checklist through a pipe under `pipefail`; when the reader matched early and exited, the writer was killed by `SIGPIPE` and the check reported a row that is present as missing. It now reads without the pipe. Other checks with the same shape have not been changed yet.
+- **The test suite refuses to leave a commit behind in the repository it tests.** A full test run once left behind a commit that deleted every tracked file, invisible to `git status` and visible only in `git log`. The suite now clears inherited `GIT_*` environment variables at start-up and fails the run if the repository's HEAD moves, and it can name the exact test that moved it. The root cause is still unknown; this guard detects and pinpoints it.
+
 ## [5.1.0] - 2026-11-20
 
 ### Added
@@ -471,7 +497,8 @@ Initial release.
 - Adds a research protocol for locking design decisions, backed by a second, independent reviewer check.
 - Adds Architectural Decision Records, a domain glossary convention, and delivery templates (issue breakdown, changelog, PR body).
 
-[Unreleased]: https://github.com/Siltpoke/project-life-cycle/compare/v5.1.0...HEAD
+[Unreleased]: https://github.com/Siltpoke/project-life-cycle/compare/v5.2.0...HEAD
+[5.2.0]: https://github.com/Siltpoke/project-life-cycle/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/Siltpoke/project-life-cycle/compare/v5.0.1...v5.1.0
 [5.0.1]: https://github.com/Siltpoke/project-life-cycle/compare/v4.1.1...v5.0.1
 [4.1.1]: https://github.com/Siltpoke/project-life-cycle/compare/v4.1.0...v4.1.1

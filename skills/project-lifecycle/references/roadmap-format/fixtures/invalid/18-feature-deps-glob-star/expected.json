@@ -1,0 +1,5 @@
+{
+  "valid": false,
+  "rule": "feature-deps-resolve",
+  "why": "deps is the literal `*`. With shell globbing left on, an unquoted `for d in $deps` would expand `*` to the filenames in the cwd; the checker must treat `*` as a single dependency token, find no feature named `*`, and reject it as dangling. Locks the `set -f` fix."
+}

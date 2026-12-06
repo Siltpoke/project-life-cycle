@@ -79,7 +79,7 @@ done
 run_lychee() {
   . "$REPO/scripts/lib/lychee-pin.env"
   local lychee; lychee="$(/bin/bash "$REPO/scripts/lib/ensure-lychee.sh")"
-  ( cd "$WORK" && "$lychee" $LYCHEE_ARGS_COMMON "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" ) 2>&1 | tail -3
+  ( cd "$WORK" && "$lychee" $LYCHEE_ARGS_COMMON "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" "$LYCHEE_TARGET_GITHUB" ) 2>&1 | tail -3
 }
 
 # `--container-daemon-socket -` DISABLES mounting the host's Docker socket into the container,

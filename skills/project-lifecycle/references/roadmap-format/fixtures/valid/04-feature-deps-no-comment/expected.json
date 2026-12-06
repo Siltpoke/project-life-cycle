@@ -1,0 +1,4 @@
+{
+  "valid": true,
+  "note": "format 2; F1 has NO id/deps comment, so its id falls back to the header's F1 (matching session_card.py's comment-less fallback). F2 depends on F1 and must resolve to that fallback id. If the fallback were dropped, F1 would not be a declared id and F2's dep would read as dangling — so this valid fixture is the oracle for the comment-missing fallback branch."
+}

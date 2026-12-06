@@ -1191,6 +1191,34 @@ def test_the_doc_invariant_reds_when_the_doc_loses_the_check(tmp_path):
     assert "ac-oracle-binding" in (r.stdout + r.stderr)
 
 
+def test_the_doc_invariant_survives_a_large_checklist_body(tmp_path):
+    """The recurring CI flake (one site). The per-check loop read the checklist
+    with `printf '%s\\n' "$body" | grep -q` under `set -o pipefail`: when grep matches an
+    early row and exits, printf receives SIGPIPE, the pipeline status becomes 141, and
+    `if ...; then` takes the else branch -- reporting a row that IS present as MISSING.
+    It is a race: intermittent on the small real doc (it reded one real CI run),
+    deterministic at scale. A large phase-done section (the `ac-oracle-binding` row still
+    present and early, so grep matches it with ~400k lines left to write) makes SIGPIPE
+    deterministic. The invariant must stay GREEN: RED against the pipe form, GREEN against
+    the here-string fix. Standing lesson from the close-gate-hardening pass: any
+    `producer | grep -q` under `set -o pipefail` is unsafe; use `grep -q <<<"$var"`."""
+    import re
+
+    filler = "\n".join("- [ ] filler-%d" % i for i in range(400_000))
+
+    def mutate(text):
+        start = text.index("### `phase-done`")
+        m = re.search(r"\n#{2,} ", text[start + 1:])  # the section's closing heading
+        insert_at = (start + 1 + m.start() + 1) if m else len(text)
+        return text[:insert_at] + filler + "\n" + text[insert_at:]
+
+    r = doc_inv(_doc_tree(tmp_path, mutate))
+    assert r.returncode == 0, (
+        "SIGPIPE flake: a large checklist body reported the present `ac-oracle-binding` "
+        "row as missing\n" + r.stdout + r.stderr
+    )
+
+
 def test_the_doc_invariant_reds_when_the_doc_loses_the_disclaimer(tmp_path):
     """The disclaimer criterion is about the DOCUMENTATION, so the document is the subject.
 

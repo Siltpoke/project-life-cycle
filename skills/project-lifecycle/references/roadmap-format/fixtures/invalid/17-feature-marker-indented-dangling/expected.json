@@ -1,0 +1,5 @@
+{
+  "valid": false,
+  "rule": "feature-deps-resolve",
+  "why": "The roadmap-format marker is INDENTED (two leading spaces). The Python reader strips the line and reads format_version 2, so the card renders a feature layer; the invariant must read it the same way and catch F1's dangling dep on F9. A marker gate that only matched a column-0 marker would print `⊘ not format 2` and fail open — the encoder-divergence regression this fixture locks."
+}

@@ -1,0 +1,5 @@
+{
+  "valid": false,
+  "rule": "feature-deps-resolve",
+  "why": "F1 writes 'deps: none'. The feature layer has no none sentinel: the reader (session_card.py) keeps every non-empty token except the em dash, so this names a feature called 'none', which is dangling. station-deps-acyclic requires a literal none; a checker copied from it would call this no-dependencies while the reader keeps a dep id none (encoder divergence)."
+}

@@ -36,6 +36,8 @@ RULES = {
     "row-bound-at-most-once",
     "deps-acyclic",
     "deps-resolve",
+    "feature-deps-acyclic",
+    "feature-deps-resolve",
     "closed-line-set",
     "active-names-known-station",
     "no-stored-position",

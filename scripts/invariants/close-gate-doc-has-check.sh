@@ -91,7 +91,13 @@ for mode in task-done phase-done; do
   # The subject must END at the check name. A prefix match is satisfied by a row renamed to
   # `ac-oracle-binding-disabled` -- measured on a throwaway copy, the invariant stayed green with the
   # real row gone. The boundary is a backtick, a space, or end-of-line; nothing else may follow.
-  if printf '%s\n' "$body" | grep -qE '^- \[ \] *`?'"$CHECK"'(`| |$)'; then
+  # here-string, NOT `printf … | grep -q`: under `set -o pipefail` an early grep match closes the
+  # pipe, the producer takes SIGPIPE, the pipeline status becomes 141, and this `if` flips to the
+  # else branch -- reporting a PRESENT row as missing. It is a race (intermittent on the small real
+  # doc -- it reded a real CI run -- deterministic once the checklist body is large). The
+  # here-string has no pipe and no producer to signal. (A standing lesson from the
+  # close-gate-hardening pass: any `producer | grep -q` under pipefail is unsafe.)
+  if grep -qE '^- \[ \] *`?'"$CHECK"'(`| |$)' <<<"$body"; then
     :
   else
     printf 'FAIL %s: the `%s` checklist has no row whose subject is `%s` -- an adopter materializing their gate from this document would not have the check. (A mention inside another row does not count; the row must start `- [ ] `%s``.)\n' "$NAME" "$mode" "$CHECK" "$CHECK"

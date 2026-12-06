@@ -244,10 +244,10 @@ jobs:
           LYCHEE="$(/bin/bash scripts/lib/ensure-lychee.sh)"
           # Quoted target: it reaches lychee's own glob engine instead of bash's, where
           # globstar is off by default and `**` silently collapses to `*`. No eval.
-          # A second, separately quoted target: LYCHEE_TARGET's own glob engine skips
+          # Second and third separately quoted targets: LYCHEE_TARGET's own glob engine skips
           # dot-prefixed directories (measured, see lychee-pin.env next to LYCHEE_TARGET_HIDDEN)
-          # -- .claude/ is one, and it holds tracked .md files this scan must reach.
-          "$LYCHEE" $LYCHEE_ARGS_COMMON "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN"
+          # -- .claude/ and .github/ each hold tracked .md files this scan must reach.
+          "$LYCHEE" $LYCHEE_ARGS_COMMON "$LYCHEE_TARGET" "$LYCHEE_TARGET_HIDDEN" "$LYCHEE_TARGET_GITHUB"
 
   # the gate + hook unit tests, split over four machines.
   #

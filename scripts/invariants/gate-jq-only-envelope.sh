@@ -124,6 +124,8 @@ scripts/behavior-lock.sh
 scripts/invariants/behavior-lock-carriers-resolve.sh
 scripts/risk-tier.sh
 scripts/invariants/risk-tier-evidence-floor.sh
+scripts/invariants/proof-gate-shadow.sh
+scripts/invariants/pr-evidence-carriers.sh
 scripts/invariants/checkpoint-floor.sh
 scripts/invariants/test-weakening-guard.sh
 scripts/invariants/protected-behavior-change.sh
@@ -139,6 +141,7 @@ scripts/invariants/skill-checkset-matches-gate.sh
 scripts/invariants/roadmap-station-blocks-placement.sh
 scripts/invariants/station-id-integrity.sh
 scripts/invariants/station-deps-acyclic.sh
+scripts/invariants/feature-deps-acyclic.sh
 scripts/invariants/no-stored-position.sh
 scripts/invariants/closed-step-refs-resolve.sh
 scripts/invariants/station-state-consistency.sh
