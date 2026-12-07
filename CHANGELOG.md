@@ -12,6 +12,18 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 Nothing yet.
 
+## [5.3.0] - 2026-12-07
+
+### Changed
+
+- **`/catchup`'s facts blob is now cut by row count, not only by width.** Finished roadmap stations are one count instead of one line each. The backlog band reads the generated index of `docs/BACKLOG.md`, whose state column is derived from the closure ledger, and shows only open items: every red-priority item, then the five newest orange ones, with a count per tier and a pointer to the rest. Without a readable index it falls back to the first eight roadmap rows plus a "more" count, and a `backlog-source:` line says which source was used and why; an index that exists but cannot be read is reported, never treated as absent. A bare checkout reads the file from `origin/main`. `--full` reproduces the previous blob byte for byte. On a real repository the default blob went from about 32 KB to about 7 KB.
+- **`commands/catchup.md` keeps the rules and drops the reasons.** Measured incidents and design history move to a new on-demand reference, `references/catchup-rationale.md`, so the command an agent loads on every `/catchup` shrinks by about a sixth. Every rule is kept.
+
+### Fixed
+
+- **The retention drain can no longer be blocked for good by an old draft in its undo ring.** Before evicting the oldest pre-image slot, the drain refused when a fragment in that slot had no copy in the working tree, even when the slot itself was committed and its bytes were one `git show` away. One superseded draft therefore stopped every `drain qa-log` and `drain journal` permanently. A slot file whose bytes equal the committed blob at `HEAD` now counts as a copy; a file that is untracked, or edited since its commit, still refuses exactly as before.
+- **`drain journal` and `drain qa-log` leave the current branch's own fragments in place.** Fragments this branch committed since its merge base are skipped and each one is named (`skipped (this branch's own fragment): …`). Draining a phase's own fragment at its close used to hide that phase's `GROWTH:`, `risk:` and `checkpoint:` lines from the branch-scoped gate checks. With no resolvable merge base nothing is held back, as before.
+
 ## [5.2.0] - 2026-12-05
 
 ### Added
@@ -497,7 +509,8 @@ Initial release.
 - Adds a research protocol for locking design decisions, backed by a second, independent reviewer check.
 - Adds Architectural Decision Records, a domain glossary convention, and delivery templates (issue breakdown, changelog, PR body).
 
-[Unreleased]: https://github.com/Siltpoke/project-life-cycle/compare/v5.2.0...HEAD
+[Unreleased]: https://github.com/Siltpoke/project-life-cycle/compare/v5.3.0...HEAD
+[5.3.0]: https://github.com/Siltpoke/project-life-cycle/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/Siltpoke/project-life-cycle/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/Siltpoke/project-life-cycle/compare/v5.0.1...v5.1.0
 [5.0.1]: https://github.com/Siltpoke/project-life-cycle/compare/v4.1.1...v5.0.1

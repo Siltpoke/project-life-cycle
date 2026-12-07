@@ -1294,7 +1294,10 @@ def _synthetic_card(root: Path, roadmap_md: str) -> str:
         return "main\n" if args[:1] == ["rev-parse"] else ""
 
     facts = sc.gather_card_facts(root, run, resume_runner=lambda _root: {"found": False})
-    return sc.render_facts_text(facts)
+    # `full=True`. The default blob now prints finished stations as one COUNT, so the
+    # finished-stations rows `_progress_lines` scans would be absent and that half of the scan
+    # would pass on nothing. `--full` keeps the uncapped rows, so the scan still reads them.
+    return sc.render_facts_text(facts, full=True)
 
 
 def _progress_lines(card: str) -> list[str]:

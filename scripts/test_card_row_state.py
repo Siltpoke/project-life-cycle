@@ -459,7 +459,8 @@ def test_an_empty_future_band_is_printed_as_a_count_not_as_silence(tmp_path):
     printed at 0 for the same reason the unreadable and skipped counts are."""
     blob = _blob(tmp_path / "empty-future", F6_ALL_DONE)
     assert "  mainline (0):" in blob
-    assert "  mainline-done (1):" in blob
+    # The finished band is a count by default (rows only under --full).
+    assert "  mainline-done: 1" in blob.split("\n")
 
 
 F6_ALL_DONE = _roadmap([

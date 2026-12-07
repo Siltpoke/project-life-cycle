@@ -322,6 +322,9 @@ what its file *decides*; open the file for how.
 - `references/dependency-boundary.md` — PLC depends on nothing external: no core step may require an outside product. Integrate only via open file-format contracts, preferring PULL over EMIT
 - `references/roadmap.md` — the `docs/ROADMAP.md` whole-plan-map convention: when to create/update, required structure, the ROADMAP-vs-RESUME split, the status-file ring close
 - `references/reconcile.md` — `/reconcile` drift sweep — the write-twin of `/catchup`: lands drifted chat/git decisions back into STATUS/ROADMAP, staged and human-approved, never auto-committed
+<!-- plc-add:catchup-rationale -->
+- `references/catchup-rationale.md` — why `/catchup`'s rules are the way they are (measured incidents, design history); read before changing a rule in `commands/catchup.md`, not on every run
+<!-- /plc-add:catchup-rationale -->
 - `references/review-record.md` — making AI review auditable: the self-review-bias evidence, the 8 reviewer dispatch constraints, the bidirectional review record, finding→fix rules
 - `references/parallel-work.md` — WIP=1 (one active code track), the doc-only sidecar exception, and the single-writer rule for the status/roadmap file
 - `references/builder-profile.md` — `/builder-profile` spec: the local-only snapshot pipeline, the stable read-contract path, descriptive-by-default framing

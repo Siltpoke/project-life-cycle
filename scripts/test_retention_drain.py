@@ -3708,3 +3708,165 @@ def test_f30_each_evicted_slot_gets_one_receipt_line_under_its_own_status(
     statuses = [r[3] for r in rows]
     assert statuses.count("OK") == 4, f"capture count is wrong: {statuses}"
     assert statuses.count("EVICTED") == 3, f"eviction count is wrong: {statuses}"
+
+
+# ── a git-retrievable slot is not a last copy; a drain leaves this branch's fragments ──
+
+
+def _commit_all(repo: Path, msg: str) -> None:
+    for args in (("add", "-A"), ("commit", "-qm", msg)):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _mark_merged(repo: Path) -> None:
+    """origin/main := HEAD — the slot was committed and merged, which is the slot-0011 shape."""
+    subprocess.run(
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+        cwd=repo, check=True, capture_output=True,
+    )
+
+
+def test_f33_a_slot_committed_byte_identically_at_head_is_not_a_last_copy(tmp_path: Path) -> None:
+    """F33 · AC1 — the slot-0011 shape: the victim's bytes are in git, so evicting loses nothing.
+
+    RED before the fix: the prune searched only the working-tree durable set, refused, and the drain
+    exited non-zero with zero bytes moved — permanently, because nothing ever changes that answer.
+    """
+    repo = _ring_holding_a_last_copy(tmp_path)
+    _commit_all(repo, "ring + next fragment committed")
+    _mark_merged(repo)
+    held_rel = f"{PREIMAGE_DIR}/0001/files/{LAST_COPY_FRAGMENT}"
+
+    result = _run(repo, "drain", "qa-log")
+
+    assert result.returncode == 0, (
+        f"a slot whose bytes are committed at HEAD still blocked the drain:\n"
+        f"{result.stdout}{result.stderr}"
+    )
+    assert "0001" not in _slots(repo), f"the committed slot was not evicted: {_slots(repo)}"
+    shown = subprocess.run(
+        ["git", "show", f"HEAD:{held_rel}"], cwd=repo, capture_output=True, text=True, check=False
+    )
+    assert shown.returncode == 0 and shown.stdout == LAST_COPY_BODY, (
+        "the evicted bytes are not retrievable from git, so this eviction lost data"
+    )
+
+
+def test_f34_a_tracked_slot_edited_after_its_commit_is_still_a_last_copy(tmp_path: Path) -> None:
+    """F34 · AC3 — the negative control: "tracked" is not "retrievable".
+
+    Without this, F33 passes just as well against a predicate that asks only whether the path is
+    tracked. The working bytes differ from HEAD, so the edited version exists nowhere else.
+    """
+    repo = _ring_holding_a_last_copy(tmp_path)
+    _commit_all(repo, "ring + next fragment committed")
+    _mark_merged(repo)
+    held = repo / PREIMAGE_DIR / "0001/files" / LAST_COPY_FRAGMENT
+    edited = LAST_COPY_BODY + "\na line written after the commit, held nowhere else\n"
+    held.write_text(edited, encoding="utf-8")
+
+    result = _run(repo, "drain", "qa-log")
+
+    assert result.returncode != 0, (
+        f"a slot edited after its commit was evicted:\n{result.stdout}{result.stderr}"
+    )
+    assert LAST_COPY_FRAGMENT in result.stdout + result.stderr
+    assert "0001" in _slots(repo) and held.read_text(encoding="utf-8") == edited
+
+
+OLD_J = "docs/journal.d/2026-01-01-phase-zzold.md"
+NEW_J = "docs/journal.d/2026-02-01-phase-zznew.md"
+OLD_Q = "docs/qa-log.d/2026-01-01-feat-phase-zzold.md"
+NEW_Q = "docs/qa-log.d/2026-02-01-feat-phase-zznew.md"
+
+
+def _branch_with_own_fragments(tmp_path: Path) -> Path:
+    """Base carries an older phase's fragments; the branch commits its own on top."""
+    repo = make_fixture_repo(
+        tmp_path,
+        manifest={"retention": {"archive_dir": "docs/archive"}},
+        files={
+            OLD_J: "## 2026-01-01 · zzold journal\n\nolder phase\n",
+            OLD_Q: "## 2026-01-01 · zzold qa\n\nolder phase\n",
+        },
+    )
+    subprocess.run(["git", "checkout", "-qb", "feat/phase-zznew"], cwd=repo, check=True)
+    (repo / NEW_J).write_text("## 2026-02-01 · zznew journal\n\nGROWTH: x +1\n", encoding="utf-8")
+    (repo / NEW_Q).write_text("## 2026-02-01 · zznew qa\n\nrisk: HIGH | reason: r\n", encoding="utf-8")
+    _commit_all(repo, "this branch's own fragments")
+    return repo
+
+
+@pytest.mark.parametrize("mode,old,new", [("journal", OLD_J, NEW_J), ("qa-log", OLD_Q, NEW_Q)])
+def test_f35_a_drain_leaves_the_fragments_this_branch_committed(
+    tmp_path: Path, mode: str, old: str, new: str
+) -> None:
+    """F35 · AC4 — the phase's own fragments stay where the branch-scoped invariants read them.
+
+    RED before the fix: `drain journal` archived the phase's own fragment and
+    `growth-declares-a-deletion` lost its `GROWTH:` line.
+    """
+    repo = _branch_with_own_fragments(tmp_path)
+
+    result = _run(repo, "drain", mode)
+
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert (repo / new).is_file(), f"the drain moved this branch's own fragment {new}:\n{out}"
+    assert new in out and "skipped" in out, f"the skip is silent:\n{out}"
+    assert not (repo / old).exists(), f"the older phase's fragment was not drained:\n{out}"
+
+
+@pytest.mark.parametrize("mode,old,new", [("journal", OLD_J, NEW_J), ("qa-log", OLD_Q, NEW_Q)])
+def test_f36_with_no_merge_base_every_fragment_drains(
+    tmp_path: Path, mode: str, old: str, new: str
+) -> None:
+    """F36 · AC5 — no resolvable base means today's behaviour, never a guess."""
+    repo = _branch_with_own_fragments(tmp_path)
+    subprocess.run(
+        ["git", "update-ref", "-d", "refs/remotes/origin/main"], cwd=repo, check=True
+    )
+
+    result = _run(repo, "drain", mode)
+
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert not (repo / new).exists() and not (repo / old).exists(), (
+        f"with no merge base a fragment was kept back:\n{out}"
+    )
+
+
+@pytest.mark.parametrize("mode,old", [("journal", OLD_J), ("qa-log", OLD_Q)])
+def test_f37_when_only_this_branchs_fragments_remain_the_drain_is_a_clean_no_op(
+    tmp_path: Path, mode: str, old: str
+) -> None:
+    """F37 · AC4 edge — every fragment held back reads as "no fragments", exit 0, nothing moved.
+
+    Same outcome as a directory with no fragments before the fix; held-back files are untouched.
+    """
+    repo = _branch_with_own_fragments(tmp_path)
+    (repo / old).unlink()
+    _commit_all(repo, "older fragment drained earlier")
+    kept = sorted(p.name for p in (repo / old).parent.iterdir())
+
+    result = _run(repo, "drain", mode)
+
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "skipped" in out and "nothing to drain" in out, out
+    assert sorted(p.name for p in (repo / old).parent.iterdir()) == kept, out
+
+
+def test_f38_a_branch_fragment_with_a_non_ascii_name_is_still_held_back(tmp_path: Path) -> None:
+    """F38 · review fix — git C-quotes non-ASCII paths unless quotepath is off; a quoted path
+    never matches `find`'s, and the branch's own fragment would be drained after all."""
+    repo = _branch_with_own_fragments(tmp_path)
+    odd = "docs/journal.d/2026-02-02-phase-zznew-é.md"
+    (repo / odd).write_text("## 2026-02-02 · é\n\nGROWTH: y +1\n", encoding="utf-8")
+    _commit_all(repo, "a fragment whose name git would quote")
+
+    result = _run(repo, "drain", "journal")
+
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert (repo / odd).is_file(), f"a non-ASCII branch fragment was drained:\n{out}"

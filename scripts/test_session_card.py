@@ -388,6 +388,8 @@ def test_gather_bare_reads_roadmap_from_origin_main(tmp_path):
             "**V** v\n**Now** CURRENT direction from origin/main\n## \U0001f6e3 S\n",
         "show origin/main:docs/STATUS.md": "",
         "show origin/main:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/main:docs/BACKLOG.md": "", "show origin/main:BACKLOG.md": "",
     })
     facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda root: {"found": False}, bare=True)
     assert "CURRENT direction from origin/main" in facts["roadmap"]["current"]
@@ -400,6 +402,8 @@ def test_gather_bare_no_origin_degrades_not_crash(tmp_path):
         "log origin/main --oneline -8 --pretty=%s": "\n",
         "show origin/main:docs/ROADMAP.md": "", "show origin/main:ROADMAP.md": "",
         "show origin/main:docs/STATUS.md": "", "show origin/main:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/main:docs/BACKLOG.md": "", "show origin/main:BACKLOG.md": "",
     })
     facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False}, bare=True)
     assert facts["sources_present"]["roadmap"] is False  # degrades, no crash
@@ -412,6 +416,8 @@ def test_gather_bare_roadmap_root_fallback(tmp_path):
         "show origin/main:docs/ROADMAP.md": "",   # not under docs/ on the ref
         "show origin/main:ROADMAP.md": "**V** v\n**Now** root copy\n## \U0001f6e3 S\n",
         "show origin/main:docs/STATUS.md": "", "show origin/main:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/main:docs/BACKLOG.md": "", "show origin/main:BACKLOG.md": "",
     })
     facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False}, bare=True)
     assert "root copy" in facts["roadmap"]["current"]
@@ -441,6 +447,8 @@ def test_gather_bare_save_state_is_bare_not_code_behind(tmp_path):
         "log origin/main --oneline -8 --pretty=%s": "\n",
         "show origin/main:docs/ROADMAP.md": "", "show origin/main:ROADMAP.md": "",
         "show origin/main:docs/STATUS.md": "", "show origin/main:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/main:docs/BACKLOG.md": "", "show origin/main:BACKLOG.md": "",
     })
     # run_git mapping has NO reconcile keys on purpose: bare must short-circuit BEFORE reconcile.
     run_git = _fake_run_git({**_in_git()})
@@ -466,6 +474,8 @@ def test_gather_bare_gloss_names_resolved_default_branch(tmp_path):
         "log origin/master --oneline -8 --pretty=%s": "\n",
         "show origin/master:docs/ROADMAP.md": "", "show origin/master:ROADMAP.md": "",
         "show origin/master:docs/STATUS.md": "", "show origin/master:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/master:docs/BACKLOG.md": "", "show origin/master:BACKLOG.md": "",
     })
     run_git = _fake_run_git({**_in_git()})
     facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False},
@@ -483,6 +493,8 @@ def test_gather_bare_without_handoff_stays_no_handoff(tmp_path):
         "log origin/main --oneline -8 --pretty=%s": "\n",
         "show origin/main:docs/ROADMAP.md": "", "show origin/main:ROADMAP.md": "",
         "show origin/main:docs/STATUS.md": "", "show origin/main:STATUS.md": "",
+        # The card also reads BACKLOG.md from the ref; absent here.
+        "show origin/main:docs/BACKLOG.md": "", "show origin/main:BACKLOG.md": "",
     })
     facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False}, bare=True)
     assert facts["save_state"]["tier"] == "no-handoff"
@@ -1043,7 +1055,10 @@ def test_cap_short_content_renders_byte_identical_with_and_without_full():
           "backlog": [{"name": "Widget", "what": "do widget things", "weight": "Med", "eta": "~3 days"}]}
     default = sc.render_facts_text(_cap_facts(rm))
     full = sc.render_facts_text(_cap_facts(rm), full=True)
-    assert default == full
+    # The default blob names where its backlog rows came from; `--full` (the uncapped
+    # blob) has no such line. That one line is the ONLY permitted difference.
+    assert [l for l in default.split("\n") if l != "  backlog-source: roadmap"] == full.split("\n")
+    assert default.count("  backlog-source: roadmap") == 1
     assert _CAP_MARK not in default
 
 
@@ -1052,7 +1067,10 @@ def test_cap_current_and_mainline_done_are_capped_too():
           "mainline": [], "mainline_done": ["D" * 400], "backlog": []}
     blob = sc.render_facts_text(_cap_facts(rm))
     assert "C" * 600 not in blob and "D" * 400 not in blob
-    assert blob.count(_CAP_MARK) == 2        # the current line + the one done row
+    # The done band is a COUNT by default, so only the current line carries the marker;
+    # the done row is not truncated, it is not emitted at all.
+    assert blob.count(_CAP_MARK) == 1        # the current line
+    assert "  mainline-done: 1" in blob.split("\n")
     full = sc.render_facts_text(_cap_facts(rm), full=True)
     assert "C" * 600 in full and "D" * 400 in full
 
@@ -3029,3 +3047,228 @@ def test_resume_lines_anchor_logic_unchanged_by_body_reader():
     a = sc.parse_newest_checkpoint(_RESUME_FULL)
     assert a is not None and "snapshot: HEAD abc1234" in "\n".join(a["lines"])
     assert not any("What NOT" in l for l in a["lines"])   # parse_newest_checkpoint still truncates
+
+
+# ── the blob is cut by ROW COUNT; --full restores the uncapped blob byte for byte ──────
+# The width cap bounded each row, not the number of rows. On a real repo the default blob still
+# carried 47 finished-station lines and 44 ROADMAP backlog rows, none of which the card renders
+# row by row. Fixtures + pre-change goldens live in scripts/fixtures/catchup-rowcap/ (captured before any
+# code changed, so the --full identity test compares against real old bytes).
+_ROWCAP = Path(__file__).resolve().parent / "fixtures" / "catchup-rowcap"
+
+
+def _rowcap_facts(tmp_path, name, backlog_md=None):
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "ROADMAP.md").write_text((_ROWCAP / f"{name}_roadmap.md").read_text())
+    if backlog_md is not None:
+        (tmp_path / "docs" / "BACKLOG.md").write_text(backlog_md)
+
+    def run(args):
+        return "main\n" if args[:1] == ["rev-parse"] else ""
+
+    return sc.gather_card_facts(tmp_path, run, resume_runner=lambda _r: {"found": False},
+                                now="2026-03-18T21:00:00Z")
+
+
+def test_rowcap_mainline_done_is_count_only_by_default(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1"))
+    assert "  mainline-done: 3" in blob.split("\n")
+    assert "mainline-done (" not in blob
+    for n in ("B70 first station", "B71 second station", "B72 third station"):
+        assert n not in blob
+
+
+def test_rowcap_mainline_done_rows_return_under_full(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1"), full=True)
+    assert "  mainline-done (3):" in blob
+    assert "    - B72 third station ✅ closed out" in blob
+    assert "  mainline-done: 3" not in blob
+
+
+def test_rowcap_crossread_unchanged(tmp_path):
+    """AC2: the cross-read still runs on the full in-memory list, so its two lines are the
+    same bytes the uncapped renderer printed (golden), even though the rows are gone."""
+    want = [l for l in (_ROWCAP / "f1.full.golden.txt").read_text().split("\n")
+            if l.startswith(("  current-conflicts:", "  crossread-skipped:"))]
+    assert want == ["  current-conflicts: B72", "  crossread-skipped: 0"]
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1"))
+    got = [l for l in blob.split("\n")
+           if l.startswith(("  current-conflicts:", "  crossread-skipped:"))]
+    assert got == want
+
+
+def test_rowcap_features_block_mainline_done_count(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f2"))
+    seg = blob.split("FEATURES:")[1]
+    assert "      mainline_done: 3" in seg.split("\n")
+    assert "F1.1 first" not in blob and "mainline_done (" not in seg
+
+
+def test_rowcap_full_is_byte_identical_to_pre_change(tmp_path):
+    """AC10: --full is the escape hatch to the OLD view, not a superset."""
+    for name in ("f1", "f2"):
+        _rowcap_full_identical(tmp_path / name, name)
+
+
+def _rowcap_full_identical(tmp_path, name):
+    tmp_path.mkdir()
+    golden = (_ROWCAP / f"{name}.full.golden.txt").read_text()
+    assert sc.render_facts_text(_rowcap_facts(tmp_path, name), full=True) == golden
+
+
+# ── backlog reads docs/BACKLOG.md's DERIVED index (open only, most urgent) ──────
+def _rowcap_index(rows, header="| id | state (derived) | priority (hand-written) | what |",
+                sep="|---|---|---|---|", heading="## Index"):
+    return "\n".join([
+        "# Backlog", "", heading, "",
+        "> **Next free id: X4.** generated block", "",
+        header, sep, *rows, "", "---", "",
+        "## B1 — crit one", "", "| **B77** | open | 🔴 crit | a body row that is NOT the index |", "",
+    ])
+
+
+_ROWCAP_ROWS = [
+    "| **B1** | open | 🔴 crit | crit one |",
+    "| **B2** | closed (completed) | 🔴 crit | closed crit |",
+    "| **B3** | open | 🔴 crit | crit three |",
+    *[f"| **B{n}** | open | 🟠 high | high {n} |" for n in range(4, 11)],
+    "| **B11** | closed (completed) | 🟠 high | closed high |",
+    "| **B12** | open | 🟡 med | med a |",
+    "| **B13** | open | 🟡 med | med b |",
+    "| **B14** | open | 🟡 med | med c |",
+    "| **B15** | open | ? | unranked q |",
+    "| **B16** | open |  | unranked empty |",
+    "| **B17** | closed (not_planned) | 🔴 crit | not planned |",
+]
+
+
+def _backlog_band(blob):
+    """The backlog band: from its first `  backlog` line through its indented rows."""
+    lines = blob.split("\n")
+    i = next(k for k, l in enumerate(lines) if l.startswith("  backlog"))
+    j = i
+    while j < len(lines) and (lines[j].startswith("  backlog") or lines[j].startswith("    ")):
+        j += 1
+    return lines[i:j]
+
+
+def test_rowcap_backlog_reads_open_from_backlog_index(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", _rowcap_index(_ROWCAP_ROWS)))
+    band = _backlog_band(blob)
+    assert band[0] == "  backlog-source: BACKLOG.md index"
+    assert band[1] == "  backlog-open: 14 (🔴2 🟠7 🟡3 🟢0 unranked 2) — rest: docs/BACKLOG.md"
+    ids = [l.split("|")[0].strip()[2:] for l in band[2:]]
+    assert ids == ["B3", "B1", "B10", "B9", "B8", "B7", "B6"]
+    assert "    - B3 | crit three | 🔴 crit" in band
+    for gone in ("B2", "B11", "B17", "B77", "Idea 1"):   # closed, not_planned, body, roadmap rows
+        assert gone not in ids and f"- {gone} " not in blob
+    assert "backlog (" not in blob
+
+
+def test_rowcap_unranked_counts_empty_and_question_mark(tmp_path):
+    rows = ["| **B15** | open | ? | unranked q |", "| **B16** | open |  | unranked empty |",
+            "| **B17** | closed (not_planned) | 🔴 crit | not planned |"]
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", _rowcap_index(rows)))
+    assert "  backlog-open: 2 (🔴0 🟠0 🟡0 🟢0 unranked 2) — rest: docs/BACKLOG.md" in blob
+    assert "B17" not in blob
+
+
+def test_rowcap_backlog_falls_back_to_roadmap_first_8_with_more(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1"))
+    band = _backlog_band(blob)
+    assert band[0] == "  backlog-source: roadmap"
+    assert band[1] == "  backlog (11):"
+    assert band[2:10] == [f"    - Idea {i} | someday thing {i} | light | ~1 session" for i in range(1, 9)]
+    assert band[10] == "    … +3 more — see ROADMAP.md"
+    assert "Idea 9" not in blob
+
+
+def test_rowcap_backlog_unrecognized_index_is_loud(tmp_path):
+    no_heading = _rowcap_index(_ROWCAP_ROWS, heading="## Table")
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", no_heading))
+    band = _backlog_band(blob)
+    assert band[0] == "  backlog-source: roadmap (BACKLOG.md present, index not recognized)"
+    assert band[1] == "  backlog (11):" and band[-1] == "    … +3 more — see ROADMAP.md"
+
+
+def test_rowcap_index_extra_column_is_unrecognized(tmp_path):
+    five = _rowcap_index([r + " x |" for r in _ROWCAP_ROWS],
+                       header="| id | state (derived) | priority (hand-written) | what | extra |",
+                       sep="|---|---|---|---|---|")
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", five))
+    assert "  backlog-source: roadmap (BACKLOG.md present, index not recognized)" in blob
+    # a row (not the header) with a MISSING cell is also refused, never half-read. (A `|` inside
+    # the last `what` cell is content: the generator does not escape it — see _split_cells.)
+    bad_row = _rowcap_index(_ROWCAP_ROWS[:3] + ["| **B30** | open | 🔴 crit |"])
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", bad_row))
+    assert "  backlog-source: roadmap (BACKLOG.md present, index not recognized)" in blob
+
+
+def test_rowcap_parse_backlog_index_stops_at_table_end():
+    parsed = sc.parse_backlog_index(_rowcap_index(_ROWCAP_ROWS))
+    piped = sc.parse_backlog_index(_rowcap_index(["| **B44** | open |  | a `A | B` state |"]))
+    assert piped["rows"][0]["what"] == "a `A | B` state"
+    assert [r["id"] for r in parsed["rows"]][-1] == "B17"   # B77 in the body is never read
+    sub = sc.parse_backlog_index(_rowcap_index(["| **B51** | open |  | a |", "| **B51.1** | open |  | b |", "| **B52** | open |  | c |"]))
+    assert [r["id"] for r in sub["rows"]] == ["B51", "B51.1", "B52"]
+    assert sc.parse_backlog_index("") is None
+    assert sc.parse_backlog_index("# Backlog\n\nno index here\n") is None
+
+
+def test_rowcap_bare_reads_backlog_from_origin_main(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "BACKLOG.md").write_text(
+        _rowcap_index(["| **B50** | open | 🔴 crit | STALE on-disk crit |"]))
+    run = _fake_run({
+        "rev-parse --abbrev-ref HEAD": "main\n",
+        "status --porcelain": "",
+        "log origin/main --oneline -8 --pretty=%s": "\n",
+        "show origin/main:docs/ROADMAP.md": (_ROWCAP / "f1_roadmap.md").read_text(),
+        "show origin/main:docs/STATUS.md": "",
+        "show origin/main:STATUS.md": "",
+        "show origin/main:docs/BACKLOG.md":
+            _rowcap_index(["| **B60** | open | 🔴 crit | CURRENT crit from origin |"]),
+    })
+    facts = sc.gather_card_facts(tmp_path, run, resume_runner=lambda r: {"found": False}, bare=True)
+    blob = sc.render_facts_text(facts)
+    assert "    - B60 | CURRENT crit from origin | 🔴 crit" in blob
+    assert "STALE" not in blob
+
+
+def test_rowcap_features_block_backlog_capped(tmp_path):
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f2"))
+    seg = blob.split("FEATURES:")[1].split("feature-flow:")[0]
+    lines = seg.split("\n")
+    i = lines.index("      backlog (10):")
+    assert lines[i + 1:i + 9] == [
+        f"        - F1.{n} later {n} | someday {n} | 🟢 small | ~1h" for n in range(10, 18)]
+    assert lines[i + 9] == "        … +2 more — see ROADMAP.md"
+    assert "F1.18" not in seg
+
+
+def test_rowcap_full_ignores_backlog_index(tmp_path):
+    """AC10 with a BACKLOG.md present: --full is the uncapped blob, which never read it."""
+    golden = (_ROWCAP / "f1.full.golden.txt").read_text()
+    f = _rowcap_facts(tmp_path, "f1", _rowcap_index(_ROWCAP_ROWS))
+    assert sc.render_facts_text(f, full=True) == golden
+
+
+def test_rowcap_damaged_row_mid_table_is_unrecognized_not_half_read(tmp_path):
+    """Final review finding 1: a damaged row inside the table must not end it quietly. Before the
+    fix the parser stopped at the damaged row and returned the rows above it as the whole index."""
+    rows = _ROWCAP_ROWS[:1] + ["| B2 | open | 🔴 crit | id not bolded |"] + _ROWCAP_ROWS[2:]
+    assert sc.parse_backlog_index(_rowcap_index(rows)) is None
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", _rowcap_index(rows)))
+    assert "  backlog-source: roadmap (BACKLOG.md present, index not recognized)" in blob
+
+
+def test_rowcap_unknown_state_is_counted_visibly(tmp_path):
+    """Final review finding 2: a state that is neither `open` nor `closed (…)` is not dropped."""
+    rows = _ROWCAP_ROWS[:3] + ["| **B40** | in-progress | 🔴 crit | half done |",
+                             "| **B41** | blocked | 🟠 high | waiting |"]
+    blob = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", _rowcap_index(rows)))
+    assert "  backlog-open: 2 (🔴2 🟠0 🟡0 🟢0 unranked 0) — rest: docs/BACKLOG.md" in blob
+    assert ("  backlog-other-state: 2 (neither open nor closed: blocked, in-progress)"
+            " — see docs/BACKLOG.md") in blob
+    clean = sc.render_facts_text(_rowcap_facts(tmp_path, "f1", _rowcap_index(_ROWCAP_ROWS)))
+    assert "backlog-other-state" not in clean

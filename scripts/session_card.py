@@ -1240,6 +1240,75 @@ def read_ci_status(root, head_sha, now=None):
     }
 
 
+# The backlog band reads `docs/BACKLOG.md`'s generated `## Index` table, whose `state`
+# column is DERIVED from `.claude/backlog-closures.tsv` by `backlog-toc.sh`. ROADMAP's 🗂 table is
+# a stale copy that only gains rows (references/document-map.md), and ✅ in it means "prerequisite
+# lifted" as often as "done", so open/closed is read from this column and nowhere else.
+#
+# STRICT ON PURPOSE. A half-read index is worse than none: it would print a confident but wrong
+# open set. Anything but the exact shape (heading, 4-column header, separator, then consecutive
+# 4-cell `| **B<n>** |` rows) returns None, and the caller falls back to ROADMAP and SAYS so.
+_BL_HEADER = re.compile(r"^\| id \| state[^|]* \| priority[^|]* \| what \|$")
+_BL_ROW = re.compile(r"^\| \*\*B(\d+)(?:\.(\d+))?\*\* \|")   # dotted sub-ids exist
+_BL_TIERS = ("\U0001f534", "\U0001f7e0", "\U0001f7e1", "\U0001f7e2")   # 🔴 🟠 🟡 🟢
+
+
+def _backlog_index_cells(line: str) -> list[str] | None:
+    """The four cells of an index row: id, state, priority, then `what` = everything left.
+
+    `what` is the LAST column and `backlog-toc.sh` does not escape a `|` inside it (measured
+    two live rows carried one), so a plain split would refuse the live index. A row
+    with fewer than four cells, or no closing `|`, is refused. An extra COLUMN is caught by the
+    header check, since the generator writes header and rows together."""
+    t = line.strip()
+    if not (t.startswith("|") and t.endswith("|")):
+        return None
+    parts = t[1:-1].split("|", 3)
+    if len(parts) != 4:
+        return None
+    return [c.strip() for c in parts]
+
+
+def parse_backlog_index(md: str) -> dict | None:
+    lines = md.split("\n")
+    try:
+        i = lines.index("## Index")
+    except ValueError:
+        return None
+    j = i + 1
+    while j < len(lines) and not lines[j].startswith("|"):
+        if lines[j].startswith("## "):
+            return None
+        j += 1
+    if j + 1 >= len(lines) or not _BL_HEADER.match(lines[j]) or lines[j + 1] != "|---|---|---|---|":
+        return None
+    rows = []
+    for line in lines[j + 2:]:
+        m = _BL_ROW.match(line)
+        if not m:
+            # The table ends at the first line that is not an index row. If that line is still a
+            # table line, the table did NOT end — a row is damaged, and returning what was read
+            # so far would print a confident but short open set (final review, finding 1).
+            if line.lstrip().startswith("|"):
+                return None
+            break
+        cells = _backlog_index_cells(line)
+        if cells is None:
+            return None
+        rows.append({"id": cells[0].strip("*"), "key": (int(m.group(1)), int(m.group(2) or 0)),
+                     "state": cells[1], "priority": cells[2], "what": cells[3]})
+    if not rows:
+        return None
+    return {"rows": rows}
+
+
+def _backlog_tier(priority: str) -> str | None:
+    for g in _BL_TIERS:
+        if priority.startswith(g):
+            return g
+    return None
+
+
 def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=None, refresh=False,
                       bare=False):
     """`run_git` is the returncode-aware runner this needs and `run` cannot be.
@@ -1278,6 +1347,10 @@ def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=No
     roadmap = parse_roadmap(roadmap_md,
                             _station_facts(root, roadmap_text=roadmap_md if bare else None))
     roadmap_has_signal = _roadmap_has_signal(roadmap)
+    # "no file" and "a file I could not read" stay distinct.
+    backlog_md = _read_tracked(("docs/BACKLOG.md", "BACKLOG.md"))
+    backlog_index = {"present": bool(backlog_md.strip()),
+                     "parsed": parse_backlog_index(backlog_md) if backlog_md.strip() else None}
     # Distinguish "no ROADMAP.md" from "ROADMAP.md the parser could not read" —
     # otherwise the card renders both identically (a silent-miss defect).
     roadmap_unparseable = bool(roadmap_md.strip()) and not roadmap_has_signal
@@ -1349,6 +1422,7 @@ def gather_card_facts(root, run, resume_runner=_run_resume, now=None, run_git=No
         "resume_curated": parse_resume_curated(resume_md),
         "git": git, "status": status, "checkpoint": checkpoint,
         "digest": digest, "save_state": save_state, "roadmap": roadmap, "ci": ci,
+        "backlog_index": backlog_index,
         "default_branch": default_branch,
         "sources_present": {
             "status": bool(status["wip"] or status["locked_next"]),
@@ -1467,21 +1541,31 @@ def _render_feature_flow(features: list[dict]) -> list[str]:
     return out
 
 
-def _render_features_block(features: list[dict]) -> list[str]:
-    """The `FEATURES:` block: one group per feature, its goal, then its mainline + backlog rows."""
+def _render_features_block(features: list[dict], full: bool = False) -> list[str]:
+    """The `FEATURES:` block: one group per feature, its goal, then its mainline + backlog rows.
+
+    By default a feature's `mainline_done` is a count (same rule as the top-level band);
+    `full` keeps the uncapped rows."""
     out = ["  FEATURES:"]
     for ft in features:
         out.append("    {} | {} | {}".format(ft["id"], ft["name"], ft["goal"])
                    + (f" | deps: {', '.join(ft['deps'])}" if ft["deps"] else ""))
         for band in ("doing", "mainline_done"):
-            if ft.get(band):
+            if ft.get(band) and band == "mainline_done" and not full:
+                out.append(f"      {band}: {len(ft[band])}")
+            elif ft.get(band):
                 out.append(f"      {band} ({len(ft[band])}):")
                 out += [f"        - {n['name'] if isinstance(n, dict) else n}" for n in ft[band]]
         for band in ("mainline", "backlog"):
             if ft[band]:
+                # A feature's backlog is ROADMAP-sourced (no per-feature ledger), so by
+                # default it takes the fallback cap: first 8 rows + a `+M more` line.
+                rows = ft[band] if (full or band != "backlog") else ft[band][:_BACKLOG_FALLBACK_ROWS]
                 out.append(f"      {band} ({len(ft[band])}):")
                 out += [f"        - {r['name']} | {r['what']} | {r['weight']} | {r['eta']}"
-                        for r in ft[band]]
+                        for r in rows]
+                if len(rows) < len(ft[band]):
+                    out.append(f"        … +{len(ft[band]) - len(rows)} more — see ROADMAP.md")
     out += _render_feature_flow(features)
     return out
 
@@ -1507,6 +1591,58 @@ def _cap(s, limit, full):
     if full or not isinstance(s, str) or len(s) <= limit:
         return s
     return s[:limit].rstrip() + " … [+%d chars · /catchup --full]" % (len(s) - limit)
+
+
+_BACKLOG_FALLBACK_ROWS = 8
+_BACKLOG_HIGH_ROWS = 5
+
+
+def _render_backlog_band(bi: dict, roadmap_backlog: list, full: bool) -> list[str]:
+    """The backlog band.
+
+    `full`: the uncapped band, byte for byte (every ROADMAP 🗂 row, none of the new lines).
+    Default, with a readable BACKLOG.md index: open rows only — every 🔴, then the 5 newest 🟠 —
+    plus one count line per tier and a pointer to the rest. Default without one: the first 8
+    ROADMAP rows and a `+M more` line, and the source line says WHY it is the ROADMAP (no file,
+    or a file whose index could not be read). Nothing is cut without saying how much and where."""
+    def _roadmap_row(b, indent="    "):
+        return f"{indent}- {b['name']} | {_cap(b['what'], _CAP_WHAT, full)} | {b['weight']} | {b['eta']}"
+    if full:
+        return ([f"  backlog ({len(roadmap_backlog)}):", *[_roadmap_row(b) for b in roadmap_backlog]]
+                if roadmap_backlog else [])
+    parsed = bi.get("parsed")
+    if parsed:
+        open_rows = [r for r in parsed["rows"] if r["state"] == "open"]
+        tiers = {g: [r for r in open_rows if _backlog_tier(r["priority"]) == g] for g in _BL_TIERS}
+        unranked = sum(1 for r in open_rows if _backlog_tier(r["priority"]) is None)
+        newest = lambda rows: sorted(rows, key=lambda r: r["key"], reverse=True)
+        crit, high = _BL_TIERS[0], _BL_TIERS[1]
+        shown = newest(tiers[crit]) + newest(tiers[high])[:_BACKLOG_HIGH_ROWS]
+        counts = " ".join(f"{g}{len(tiers[g])}" for g in _BL_TIERS)
+        # A state that is neither `open` nor `closed (…)` is counted where it can be seen, never
+        # dropped: the state labels come from the author's vocabulary (final review, finding 2).
+        other = [r for r in parsed["rows"]
+                 if r["state"] != "open" and not r["state"].startswith("closed")]
+        return [
+            "  backlog-source: BACKLOG.md index",
+            f"  backlog-open: {len(open_rows)} ({counts} unranked {unranked}) — rest: docs/BACKLOG.md",
+            *([f"  backlog-other-state: {len(other)} (neither open nor closed: "
+               f"{', '.join(sorted({_one_line(r['state']) for r in other}))}) — see docs/BACKLOG.md"]
+              if other else []),
+            *[f"    - {r['id']} | {_one_line(_cap(r['what'], _CAP_WHAT, full))} | {r['priority']}"
+              for r in shown],
+        ]
+    if not roadmap_backlog and not bi.get("present"):
+        return []
+    src = ("roadmap (BACKLOG.md present, index not recognized)" if bi.get("present")
+           else "roadmap")
+    out = [f"  backlog-source: {src}"]
+    if roadmap_backlog:
+        more = len(roadmap_backlog) - _BACKLOG_FALLBACK_ROWS
+        out += [f"  backlog ({len(roadmap_backlog)}):",
+                *[_roadmap_row(b) for b in roadmap_backlog[:_BACKLOG_FALLBACK_ROWS]],
+                *([f"    … +{more} more — see ROADMAP.md"] if more > 0 else [])]
+    return out
 
 
 def render_facts_text(f: dict, full: bool = False) -> str:
@@ -1614,9 +1750,14 @@ def render_facts_text(f: dict, full: bool = False) -> str:
             # Its own band, in the same per-row shape the Future band uses. The
             # bytes are not new: these rows used to print under `mainline:`,
             # where the card read them as work still ahead.
-            *([f"  mainline-done ({len(rm['mainline_done'])}):", *[
+            # By default a COUNT, not rows: the card contract already collapses this band
+            # to the station-level count, so the rows were paid for only to be thrown away (47 of
+            # them on this repo). The cross-read below still runs on the full in-memory list.
+            # `--full` prints the uncapped header + rows unchanged.
+            *(([f"  mainline-done ({len(rm['mainline_done'])}):", *[
                 f"    - {_cap(n, _CAP_DONE, full)}" for n in rm["mainline_done"]
-            ]] if rm.get("mainline_done") else []),
+            ]] if full else [f"  mainline-done: {len(rm['mainline_done'])}"])
+              if rm.get("mainline_done") else []),
             # Counted, and printed even at 0 — the same rule the unreadable and
             # skipped counts follow. Before finished rows got their own band, the Future band could not
             # be empty (finished rows lived in it), so an absent line meant "no
@@ -1626,10 +1767,7 @@ def render_facts_text(f: dict, full: bool = False) -> str:
                 f"    - {m['name']} | {_cap(m['what'], _CAP_WHAT, full)} | {m['weight']} | {m['eta']}"
                 for m in rm["mainline"]
             ]]),
-            *([f"  backlog ({len(rm['backlog'])}):", *[
-                f"    - {b['name']} | {_cap(b['what'], _CAP_WHAT, full)} | {b['weight']} | {b['eta']}"
-                for b in rm["backlog"]
-            ]] if rm["backlog"] else []),
+            *_render_backlog_band(f.get("backlog_index") or {}, rm["backlog"], full),
             # Printed only when non-zero — but the parser computes it always,
             # which is the part that matters: a row it could not read is now
             # reported instead of leaving the card silently short. The
@@ -1637,7 +1775,7 @@ def render_facts_text(f: dict, full: bool = False) -> str:
             f"  unreadable-rows: {rm['unreadable_rows']}" if rm.get("unreadable_rows") else "",
             # format-2 only. `features` exists ONLY on the format-2 branch, so a
             # format-1 blob never reaches this and stays byte-identical.
-            *(_render_features_block(rm["features"]) if rm.get("features") else []),
+            *(_render_features_block(rm["features"], full) if rm.get("features") else []),
             # An OBSERVATION, never a verdict — the renderer is told to phrase it
             # that way. A retrospective mention ("the way we did Verify-gate")
             # trips this legitimately, and a false alarm is only affordable when

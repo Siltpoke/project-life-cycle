@@ -212,6 +212,7 @@ skills/project-lifecycle/
     ├── user-story.md                     MANDATORY for user-observable phases — numbered acceptance criteria + Out-of-Scope + Open Questions + pre-declared Contingencies (when X → do Y, injected into builder prompts) + optional machine-checkable Invariants; signed off BEFORE spec
     ├── issue-breakdown.md                optional Step 4b — split plan into vertical-slice tracer-bullet issues
     ├── reconcile.md                      the reference behind `/reconcile` — the WRITE-twin of `/catchup`: catchup reads roadmap/status drift and surfaces it, reconcile lands the drifted decisions back into ROADMAP.md + the read-first status doc as staged, individually-approvable edits
+    ├── catchup-rationale.md              why `/catchup`'s rules are the way they are — measured incidents and design history moved out of `commands/catchup.md` so the command carries rules only; read before changing a rule, not on every run
     ├── roadmap.md                        docs/ROADMAP.md whole-plan map — one-sentence goal + milestone table + status legend (✅▶☐⏸✗); updated at every milestone boundary; the ROADMAP-vs-RESUME split + the status-file ring close protocol (active + 2 most recent closed entries; oldest moves verbatim to a dedicated archive)
     ├── parallel-work.md                  WIP=1 (one active code track per project) + the sidecar exception (doc-only research parallel to the active track) + the single-writer rule (one session holds the pen for the status/roadmap file)
     │

@@ -1,0 +1,61 @@
+BRANCH: main (clean)
+WIP: none
+RECENT MERGES:
+LAST CHECKPOINT: (none — clean start)
+SAVE-STATE: no-handoff
+ROADMAP:
+  vision: ship the demo
+  current: F1.4 in progress
+  done: 2 items
+  doing: F1.4 fourth
+  doing-what: doing it
+  mainline-done (3):
+    - ✅ F1.1 first
+    - ✅ F1.2 second
+    - ✅ F1.3 third
+  mainline (2):
+    - F1.5 fifth | next | 🟡 mid | ~2h
+    - F2.1 third | after alpha | 🟡 mid | ~2h
+  backlog (11):
+    - F1.10 later 10 | someday 10 | 🟢 small | ~1h
+    - F1.11 later 11 | someday 11 | 🟢 small | ~1h
+    - F1.12 later 12 | someday 12 | 🟢 small | ~1h
+    - F1.13 later 13 | someday 13 | 🟢 small | ~1h
+    - F1.14 later 14 | someday 14 | 🟢 small | ~1h
+    - F1.15 later 15 | someday 15 | 🟢 small | ~1h
+    - F1.16 later 16 | someday 16 | 🟢 small | ~1h
+    - F1.17 later 17 | someday 17 | 🟢 small | ~1h
+    - F1.18 later 18 | someday 18 | 🟢 small | ~1h
+    - F1.19 later 19 | someday 19 | 🟢 small | ~1h
+    - F2.9 later | someday | 🟢 small | ~1h
+  FEATURES:
+    F1 | Alpha | the alpha goal
+      doing (1):
+        - F1.4 fourth
+      mainline_done (3):
+        - ✅ F1.1 first
+        - ✅ F1.2 second
+        - ✅ F1.3 third
+      mainline (1):
+        - F1.5 fifth | next | 🟡 mid | ~2h
+      backlog (10):
+        - F1.10 later 10 | someday 10 | 🟢 small | ~1h
+        - F1.11 later 11 | someday 11 | 🟢 small | ~1h
+        - F1.12 later 12 | someday 12 | 🟢 small | ~1h
+        - F1.13 later 13 | someday 13 | 🟢 small | ~1h
+        - F1.14 later 14 | someday 14 | 🟢 small | ~1h
+        - F1.15 later 15 | someday 15 | 🟢 small | ~1h
+        - F1.16 later 16 | someday 16 | 🟢 small | ~1h
+        - F1.17 later 17 | someday 17 | 🟢 small | ~1h
+        - F1.18 later 18 | someday 18 | 🟢 small | ~1h
+        - F1.19 later 19 | someday 19 | 🟢 small | ~1h
+    F2 | Beta | the beta goal | deps: F1
+      mainline (1):
+        - F2.1 third | after alpha | 🟡 mid | ~2h
+      backlog (1):
+        - F2.9 later | someday | 🟢 small | ~1h
+  feature-flow:
+    ready: F1
+    blocked: F2 (needs F1)
+  crossread-skipped: 0
+SOURCES: {'status': False, 'resume': False, 'digest': False, 'roadmap': True, 'roadmap_unparseable': False, 'ci': False, 'ci_unreadable': False, 'ci_stale': False}

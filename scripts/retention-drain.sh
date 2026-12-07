@@ -374,6 +374,32 @@ content_copied_outside_ring() { # $1 = needle file, rest = streams to search
   ' "$needle" "$@"
 }
 
+# A SLOT FILE COMMITTED AT HEAD, BYTE FOR BYTE, IS NOT A LAST COPY: evicting it leaves the
+# bytes retrievable with `git show HEAD:<that path>`. The working-tree durable set above cannot see
+# git, and that blind spot once bricked a drain for good: a slot held a
+# superseded draft that was committed and whose final version was archived, so every drain refused
+# and nothing would ever change the answer.
+#
+# BYTE EQUALITY TO HEAD, NEVER "TRACKED". A tracked slot file edited after its commit holds bytes
+# that exist nowhere else; asking `ls-files` would evict it. And never "the object is in the store"
+# (`cat-file -e`): a loose unreachable object is garbage `git gc` may collect. `--no-filters` hashes
+# the raw working bytes, so an autocrlf/clean filter cannot make two different byte strings agree.
+#
+# Every failure -- not a repo, no HEAD, path not in HEAD -- answers "no", which hands the decision
+# back to the content search, i.e. exactly the earlier behaviour. `./` makes the path relative to
+# the current directory, which is the repo root this script runs from.
+#
+# KNOWN LIMIT, stated not fixed: HEAD is a LOCAL commit. A branch that commits a slot, later evicts
+# it, and is then squash-merged and deleted unpushed leaves the blob only in that branch's dangling
+# history. Same exposure as any committed file; the alternative (refusing) is the permanent brick.
+committed_at_head() { # $1 = a slot file path
+  local want have
+  want="$(git rev-parse --verify -q "HEAD:./$1" 2>/dev/null)" || return 1
+  [ -n "$want" ] || return 1
+  have="$(git hash-object --no-filters -- "$1" 2>/dev/null)" || return 1
+  [ "$have" = "$want" ]
+}
+
 # $1 = slot key, $2.. = the durable streams. Prints the first fragment-source path in that slot
 # whose content exists nowhere outside the ring, and exits 0. Exits 1 when the slot is safe to
 # evict. The streams are built ONCE per prune by the caller: materialising them per victim would
@@ -389,6 +415,7 @@ slot_holds_last_copy() {
     [ -n "$f" ] || continue
     rel="${f#"$dir"/}"
     case "$rel" in "$QD"/*|"$JD"/*) ;; *) continue ;; esac
+    committed_at_head "$f" && continue
     if [ "${#hay[@]}" -gt 0 ]; then
       content_copied_outside_ring "$f" "${hay[@]}" && continue
     fi
@@ -1119,10 +1146,50 @@ regen_archive_index() {
   rm -rf "$tmpdir"
 }
 
+# A DRAIN LEAVES THE FRAGMENTS THIS BRANCH COMMITTED. They are the phase's live record:
+# `growth-declares-a-deletion` reads this branch's journal fragments for `GROWTH:` lines, and the
+# risk-tier / checkpoint floors read this branch's qa-log fragment. Archiving them mid-phase hid
+# a phase's own declaration. The set is `merge-base...HEAD` adds/modifies -- the same base
+# `growth-declares-a-deletion.sh` resolves -- but where that invariant reports CANNOT-RUN with no
+# base, this DEGRADES: no base prints nothing, so the drain moves everything, as before.
+#
+# What this does NOT see, stated: an uncommitted or untracked fragment is not "this branch's" here
+# (the cadence commits fragments before the close drain); a stale `origin/main` makes already-merged
+# fragments look like this branch's and they wait for a later drain -- a delay, never a loss.
+branch_committed_fragments() {
+  local base
+  base="$(git merge-base origin/HEAD HEAD 2>/dev/null || git merge-base origin/main HEAD 2>/dev/null)" \
+    || return 0
+  [ -n "$base" ] || return 0
+  # quotepath off + --relative: print paths byte-for-byte as `find` does (no C-quoting of special
+  # characters, cwd-relative), or a mismatch would quietly drain the branch's own fragment.
+  git -c core.quotepath=off diff --name-only --no-renames --relative --diff-filter=AM \
+    "$base"...HEAD -- "$JD" "$QD" 2>/dev/null || true
+}
+
+# $1 = a newline list of fragment paths. Prints the ones NOT committed on this branch, and names
+# every one it holds back -- on stderr, so the list on stdout stays a clean path list.
+drop_branch_fragments() {
+  local own f
+  own="$(branch_committed_fragments)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # Here-string, not `printf | grep -q`: under pipefail an early grep exit can SIGPIPE the producer.
+    if [ -n "$own" ] && grep -qxF -- "$f" <<<"$own"; then
+      echo "  skipped (this branch's own fragment): $f" >&2
+      continue
+    fi
+    printf '%s\n' "$f"
+  done <<EOF
+$1
+EOF
+}
+
 drain_journal() {
   [ -d "$JD" ] || { echo "  $JD: no such directory — nothing to drain"; return 0; }
   local frags wall month archive f written=""
   frags="$(find "$JD" -maxdepth 1 -type f -name '*.md' | sort)"
+  frags="$(drop_branch_fragments "$frags")"
   [ -z "$frags" ] && { echo "  $JD: no fragments — nothing to drain"; return 0; }
   # The target month comes from EACH FRAGMENT, never from the clock this run happens to
   # tick on. The old single `month="$(date +%Y-%m)"` filed every fragment under the run's month,
@@ -1223,7 +1290,7 @@ EOF
   # run that fails partway through a second month, leave some fragments deleted and their bytes
   # nowhere. One loop, then the other, is what makes a partial failure safe to re-run.
   while IFS= read -r f; do rm -f -- "$f" || { echo "✗ failed to delete drained fragment $f"; return 1; }; done <<<"$frags"
-  echo "  drained journal fragments → $AD/journal/ [$written], $JD emptied"
+  echo "  drained journal fragments → $AD/journal/ [$written], drained fragments removed from $JD"
   # no roll-over pass: journal archives are already month-segmented by filename (YYYY-MM.md).
   return 0
 }
@@ -1239,6 +1306,10 @@ drain_qa_log() {
   local mono="docs/brainstorming-qa-log.md" frags f old_bytes new_bytes added tmpblock appended staged rc
   [ -d "$QD" ] || { echo "  $QD: no such directory — nothing to drain"; return 0; }
   frags="$(find "$QD" -maxdepth 1 -type f -name '*.md' | sort)"
+  # filtered HERE, before the capture list and the compile loop are built from `$frags`, so a
+  # held-back fragment is neither snapshotted nor compiled nor deleted. All-held-back reads as "no
+  # fragments", which (as before) also skips the monolith pass -- unchanged, not widened.
+  frags="$(drop_branch_fragments "$frags")"
   [ -z "$frags" ] && { echo "  $QD: no fragments — nothing to drain"; return 0; }
   # PRE-FLIGHT AT THE TOP, before the compile — not inside the drain_monolith call at the foot.
   # By then every fragment has been deleted (the delete loop below) and the monolith rewritten, so a refusal
@@ -1324,7 +1395,7 @@ EOF
   # preserved: it now lives in $mono, and drain_monolith below evicts old entries to
   # archive rather than deleting them.
   while IFS= read -r f; do rm -f -- "$f" || { echo "✗ failed to delete drained fragment $f"; return 1; }; done <<<"$frags"
-  echo "  compiled qa-log fragments → $mono, $QD emptied"
+  echo "  compiled qa-log fragments → $mono, drained fragments removed from $QD"
 
   # Step two: evict old entries out of the now-larger hot monolith to archive (never
   # deleted — decision-bearing), same keep-window + verify-then-delete drain_monolith uses.

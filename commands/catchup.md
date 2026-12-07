@@ -10,31 +10,27 @@ Gather the raw facts (deterministic, read-only), then render a card:
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/plc-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/session_card.py" "$@"
 ```
 
-`"$@"` is load-bearing, not boilerplate. `plc-python.sh` has always forwarded its own `"$@"`,
-but this block passed nothing, so `/catchup --refresh` was unreachable from the only surface a
-user has while being fully implemented one layer down. Two flags exist:
+`"$@"` is load-bearing: it is how the flags reach the script. Two flags exist:
 
 - **`--refresh`** — additionally ask the real remote whether your local `origin/main` is still
   its tip, with one bounded, read-only `git ls-remote`. It fetches no objects and changes no
   ref. Default runs stay byte-offline, which is why the `remote` row normally reads
   `not-attempted`.
-- **`--full`** — emit the ROADMAP narrative verbatim. By DEFAULT the facts blob caps the
-  four narrative fields (`current`, each `mainline`/`backlog` row's `what`, each `mainline-done`
-  line) with a visible `… [+N chars · /catchup --full]` marker, because the blob is the card's
-  input and the wrapper `exec`s the script, so the whole thing crosses into context. Measured
-  2026-12-04: one backlog `what` was 11,369 chars and a 92-row roadmap produced an ~85 KB blob
-  that ate ~30% of a session on one run. The caps only shorten those fields — headers, counts,
-  ids, weight/eta and every structural line are untouched, so the card renders the same shape,
-  just with the per-entry prose bounded. Reach for `--full` only when a specific entry's full
-  text is the thing you came for; it does NOT reduce ROW COUNT (that is the adopter's
-  retention-drain concern, a separate lever from this renderer cap).
+- **`--full`** — emit the uncapped blob verbatim. By DEFAULT the blob is bounded: the narrative
+  fields (`current`, each `mainline`/`backlog` row's `what`) are capped with a visible
+  `… [+N chars · /catchup --full]` marker, finished stations are one count, and the backlog band
+  carries only the most urgent open items plus counts. Reach for `--full` only when a specific
+  entry's full text, or every row, is the thing you came for.
 
 An unknown flag is **refused** (exit 2), never ignored.
 
-(Prerequisite: `bash` on PATH — `plc-python.sh` is a shell wrapper that finds a working
-Python and runs the script through it, because on Windows a bare `python3` is often an App
-Execution Alias rather than an interpreter. If no interpreter works it prints `COULD NOT RUN`
-naming each candidate it tried, and exits 3.)
+Why these rules are the way they are (measured incidents, design history):
+`skills/project-lifecycle/references/catchup-rationale.md` — read it before changing a rule, not
+on every run.
+
+(Prerequisite: `bash` on PATH — `plc-python.sh` is a shell wrapper that finds a working Python
+and runs the script through it. If no interpreter works it prints `COULD NOT RUN` naming each
+candidate it tried, and exits 3.)
 
 **Exit status, and why a non-zero one is not necessarily a failure**. The wrapper
 `exec`s the card, so the card's own status reaches you unchanged:
@@ -48,11 +44,8 @@ naming each candidate it tried, and exits 3.)
 
 A **4 is not a crash**. Render the blob exactly as you would on a 0; the only difference is
 that the `UNVERIFIED:` block is non-empty and its causes must reach the reader. A **3 is not
-the card's** — it means the script never started, so there is no blob to render and the right
-response is to say the interpreter could not be found. Those two are deliberately different
-numbers: the card's status and the wrapper's failure used to be indistinguishable in a draft of
-this feature, which is the defect this design exists to remove, one layer up. The script prints a
-raw-facts blob ending in a `SOURCES:` map. Render a compact card as your NORMAL
+the card's** — there is no blob to render; say the interpreter could not be found. The script
+prints a raw-facts blob ending in a `SOURCES:` map. Render a compact card as your NORMAL
 reply — never a hook/additionalContext payload. **Omit any row whose source is
 absent** (that is the whole behavior — a bare repo renders ~2 lines, not an empty
 table). Render in the user's language; default English.
@@ -91,60 +84,42 @@ adopter-supplied command, and never fetches the `url` it may print. So every
 sentence below is about A RECORD SOMEBODY LEFT, never about a live system —
 phrase them that way, and the card cannot claim more than it knows.
 
-Five situations, and they are five because collapsing any two of them is how
-this row would grow the defect it exists to remove. Each is marked with its
-machine key; the set is checked against `session_card.py`'s `CI_ROW_STATES` in
-both directions, so neither this file nor the code can add a sixth alone.
+Five situations, each marked with its machine key; the set is checked against
+`session_card.py`'s `CI_ROW_STATES` in both directions, so neither this file nor
+the code can add a sixth alone.
 
 - `ci-state=absent` — no `CI:` block in the blob. **Omit the row entirely**, the
   same contract every other row follows. If you ever have cause to mention the
   absence at all — the human asks, or the welcome sentence would otherwise imply
-  something — the only permitted phrasing is **"no CI state on record"**. Never
-  "no CI here", never "CI is fine". One absent file is not evidence that a repo
-  has no CI; it is evidence that nothing wrote the file. Over-warning is
-  self-correcting, a reassuring falsehood is not, and the reassuring direction is
-  the one this row was built after.
+  something — the only permitted phrasing is **"no CI state on record"**.
+  Never "no CI here", never "CI is fine": an absent file says nothing wrote it.
 - `ci-state=unreadable` — the blob's `CI:` line says the file exists but could
   not be read. Render ONE honest line saying exactly that, and do not silently
-  omit it as if absent. This is the same rule the card already follows for an
-  unparseable `ROADMAP.md` and for an unreadable roadmap row; a silently-dropped
-  unreadable file would be its third instance on this surface.
+  omit it as if absent.
 - `ci-state=unknown` — the record says `unknown`. **Render it.** The producer
-  looked and could not tell — which is a different thing from nobody having
-  looked, and an omitted row already means the latter.
+  looked and could not tell, which is not the same as nobody having looked.
 - `ci-state=stale` — the blob says `freshness: stale`. Report **the mismatch**,
   not the recorded state as an answer. Name what was compared: the record
   describes `recorded-sha`, you are standing on `reference-sha`. A green recorded
   against a superseded commit must never read like a green about the commit in
-  front of the reader — that IS the defect this row closes, and rendering it
-  loosely relocates the defect rather than fixing it. When `reference-sha` is
-  `(unobtainable)`, say the reference could not be read rather than implying a
-  superseded commit exists.
+  front of the reader. When `reference-sha` is `(unobtainable)`, say the
+  reference could not be read rather than implying a superseded commit exists.
 - `ci-state=fresh` — state, how long ago it was observed, and the producer's
   `detail` **verbatim** when present. Quote `detail`; never paraphrase it and
-  never interpret it. PLC has no vocabulary for what a forge means and is not
-  pretending to: if the producer wrote "the run was cancelled because a newer
-  run superseded it", print that sentence. If the forge rewords it
-  tomorrow, print the new one and still be correct.
+  never interpret it — print the producer's sentence as written.
   **One thing is done to that text and it is structural, not editorial:** line
   breaks and control characters arrive escaped (`\n`), because the blob is
-  line-oriented and a producer whose `detail` contained a newline could otherwise
-  emit what looks like a top-level blob fact — a forged `SAVE-STATE:` or a second
-  `CI:` row, which is this row's own defect
-  class pointed at the row. **So: `detail` is producer text, not a PLC fact.**
-  Attribute it — "the producer recorded: …" — and never restate something from
-  inside `detail` as if the card had established it.
+  line-oriented and an unescaped newline could forge a top-level blob fact.
+  **So: `detail` is producer text, not a PLC fact.** Attribute it — "the
+  producer recorded: …" — and never restate something from inside `detail` as if
+  the card had established it.
 
-Two limits. The first is kept out of the wording: this row is
-not an alert — the card renders when a human comes back after a `/clear`, so it
-shortens no outage; it exists to stop the card implying everything is fine.
-
-The other limit used to live here as a comment and **now has a row of its own**.
-`origin/main` is a LOCAL ref that may itself be behind, so `fresh` means
-"matches the local reference", never "matches the forge" — and a limit that only
-the source says is a limit nobody reads. The blob prints it as
-`remote  not-attempted  offline by default — run /catchup --refresh`, and that
-line is rendered, not summarised away.
+Two limits. This row is not an alert — the card renders when a human comes back
+after a `/clear`, so it shortens no outage; it exists to stop the card implying
+everything is fine. And `origin/main` is a LOCAL ref that may itself be behind, so
+`fresh` means "matches the local reference", never "matches the forge". The blob
+prints that limit as `remote  not-attempted  offline by default — run /catchup
+--refresh`, and that line is rendered, not summarised away.
 
 Voice rules:
 1. PR subjects → "what changed for you" — drop `feat:`/`fix:` prefix, filenames,
@@ -168,15 +143,10 @@ Voice rules:
      that may say that.**
    - `unverified` → "⚠️ there IS a handoff, and I could not check it — <the
      cause, verbatim from the `UNVERIFIED:` block>". Never "clean start", never
-     "current". A handoff that cannot be read is not the same as no handoff, and
-     saying it is, is the defect this design closed: a current, correct
-     `RESUME.md` with no `#N` in it rendered as "no checkpoint yet — clean
-     start", and a session that believed it would re-derive everything from zero.
+     "current": a handoff that cannot be read is not the same as no handoff.
    - `bare` → "the repo is bare (no working tree), so the card read ROADMAP/STATUS
      from `origin/main`; the local HEAD is structurally behind the upstream and
-     that is not something to act on". A bare checkout's local HEAD
-     never advances, so the upstream comparison the other tiers make is structural
-     noise, not an actionable `code-behind`. The `ANCHOR:` COMPARISON rows
+     that is not something to act on". The `ANCHOR:` COMPARISON rows
      (checkout/upstream/remote) are empty in this tier; the saved-anchor header
      line still prints (it echoes the handoff snapshot, not a verdict). Never
      render it as `code-behind` (do not send the reader to /reconcile
@@ -223,17 +193,15 @@ carries a `ROADMAP: (present but unrecognized layout …)` line), a
 `docs/ROADMAP.md` exists that the parser could not read — do NOT silently omit
 as if the file were missing. Render a single honest line instead of the
 fisheye block: **🗺 Roadmap — a `ROADMAP.md` exists but its layout wasn't
-recognized (glance at the file).** This keeps "no map" and "map I couldn't
-read" distinct — the failure this guards against.
+recognized (glance at the file).** "No map" and "map I couldn't read" stay
+distinct.
 
 **A row the parser could not read is reported, never dropped in silence.** When
 the facts blob carries an `unreadable-rows: N` line, render it — one short line
 under the Roadmap block, e.g. **⚠ N row(s) in `ROADMAP.md` could not be read —
 check for an unescaped `|` in a cell.** The blob prints the line only when `N`
 is non-zero, so its absence means zero and nothing is rendered; do NOT invent a
-"0 unreadable" line. This is the row-level twin of the file-level rule above:
-a card that is quietly short is worse than one that says what it missed, and the
-count is what makes the shortfall visible at all.
+"0 unreadable" line.
 
 **Multi-feature repos (roadmap-format 2) carry a `FEATURES:` block — render a
 tree per feature, NOT one flat arc.** When the blob's `ROADMAP:` section
@@ -243,10 +211,12 @@ goal; the block's shape is:
 ```
   FEATURES:
     F1 | <feature name> | <feature goal> [| deps: F2, F3]
+      mainline_done: n
       mainline (n):
         - F1.1 <station> | what | weight | eta
       backlog (n):
         - … | … | … | …
+        … +M more — see ROADMAP.md
 ```
 
 Render **each feature as its own small tree**: a feature line `🌲 F1 <name> —
@@ -280,17 +250,13 @@ from focus decides how much detail survives — the further an item is from
    entirely — the breadcrumb becomes `<you-are-here label> ▸ current`; the
    label plus `current` still anchor "where we are," so do not invent a
    focal item to fill the slot.
-2. **Done** — collapse every completed phase to ONE line: name them and give
-   a count (the facts blob's `done: N items`). Do not enumerate each one.
-   The blob carries **two** finished-work sources and they are at **different
-   granularities — never add them together**. `done: N items` is
-   theme/batch-level: one entry can swallow a dozen stations. `mainline-done
-   (N):` is station-level, one line per finished row of the mainline table. A
-   station named in `mainline-done` is very often *inside* one of the `done`
-   themes, so `done + mainline-done` would be a number describing nothing. Report the
-   station-level count, and reach for the theme-level one only when naming the
-   arcs. (They never render in "Future"; a finished station is not work
-   ahead.)
+2. **Done** — collapse every completed phase to ONE line: name the arcs and give
+   a count. Do not enumerate each one. The blob carries **two** finished-work
+   counts at **different granularities — never add them together**:
+   `done: N items` is theme/batch-level, and `mainline-done: N` is the number of
+   finished stations (station-level). Report the station-level count, and reach
+   for the theme-level one only when naming the arcs. (Under `--full` the
+   station-level band is `mainline-done (N):` followed by one line per station.)
 3. **Doing** — the focal item, expanded (the blob's `doing-what:` line carries the "what"): its name, a one-line "what," and the
    single next step. Mark it with exactly ONE asymmetric focus glyph (`▶`)
    in the left column — the glyph alone signals "you are here"; do not
@@ -299,81 +265,67 @@ from focus decides how much detail survives — the further an item is from
    one focus glyph in the whole block, and never on any other line. `doing`
    is a list and can hold 0, 1, or 2+ items: if it holds more than one,
    treat only the first as the focal item (expanded, carrying the single
-   focus glyph) and name any remaining items on ONE collapsed line — no
-   focus glyph on that line, though each item may still carry its own
-   left-column status glyph (see the glyph rules below; the "exactly one"
-   invariant is about the focus glyph only, not status glyphs) — the same
-   treatment "Future" gives `mainline` items: a collapsed remaining `doing`
-   item takes the `○` status glyph, never `▶` (which is reserved for the
-   single focal row) — which is what keeps the focus-glyph count at exactly
-   one across the whole block. If `doing` is empty or absent, there is no
+   focus glyph) and name any remaining items on ONE collapsed line, each
+   with the `○` status glyph, never `▶` — which keeps the focus-glyph count at
+   exactly one across the whole block. If `doing` is empty or absent, there is no
    focal item: skip this expanded line altogether (the breadcrumb already
    dropped its segment per rule 1, and the `current` line from "Where"
    still anchors the reader) — do not invent one.
 4. **Future** — render the `mainline` rows as a compact table (or a tightly
    aligned list if a table would run wide): one row per station, each showing
-   its name, "what," weight, and eta — the same four columns the source
-   `ROADMAP.md` mainline table carries, read from the facts blob's per-row
-   `mainline (N):` lines. **`N` can be 0, and that is a state to report, not a
-   band to drop.** Say so in one line — *no station is queued ahead of you; the
-   next thing comes from the backlog below* — the same treatment rules 1 and 3
-   give an empty `doing`. Do not render an empty table, and do not omit the band
-   in silence: the Future band can be empty for
-   a good reason (finished stations never appear in it), so a reader who sees
-   nothing cannot otherwise tell "nothing is queued" from "the card failed to
-   read your roadmap." The count is printed even at 0 for exactly that reason.
-   An empty Future band with a non-empty `current` is also the strongest cue
-   that the current-phase prose is the thing that needs updating — pair it with
-   the out-of-step line if that fired. **Calibrated override of the pure-fisheye distance rule**
-   (a plain fisheye would collapse "Future" to name-only, the way "Done" and
-   "Backlog" collapse) — this is a deliberate exception, not a contradiction
-   left unresolved: "the card looks busy" is deliberately NOT solved
-   with minimalism — the Future band keeps
-   a table with what/weight/eta instead of stripping to bare names. Only the
-   Future band gets this override; the rest of the fisheye rules (breadcrumb,
-   collapsed-done, single-focus-glyph doing) are unaffected.
+   its name, "what," weight, and eta — read from the blob's per-row
+   `mainline (N):` lines. Keep all four columns; do not strip Future to bare
+   names (a deliberate exception to the fisheye collapse — Future only).
+   **`N` can be 0, and that is a state to report, not a band to drop.** Say so
+   in one line — *no station is queued ahead of you; the next thing comes from
+   the backlog below* — and do not render an empty table. An empty Future band
+   with a non-empty `current` is also the strongest cue that the current-phase
+   prose is the thing that needs updating — pair it with the out-of-step line if
+   that fired.
 5. **Backlog** — render as a table using the SAME header as the Future table
-   (name / what / weight / eta) so the two read as one consistent shape. Each
-   backlog item carries a name + its description and, when the source
-   `ROADMAP.md` backlog is itself a table, a real weight and eta — read all
-   four columns straight from the facts blob's per-row `backlog:` lines, the
-   same way Future reads its `mainline (N):` lines. This backlog table is also
-   what "Could pick up" draws from now. If an adopter's backlog is a bare
-   `·` list instead of a table, the fact-gatherer falls back to name-only
-   rows — in that case the weight/eta cells are simply blank for those rows.
+   (name / what / weight / eta) so the two read as one consistent shape. This
+   table is also what "Could pick up" draws from. The blob's
+   `backlog-source:` line says where the rows came from:
+   - `backlog-source: BACKLOG.md index` — the rows are OPEN items from
+     `docs/BACKLOG.md`'s derived index: every 🔴, then the 5 newest 🟠, as
+     `- B<n> | what | priority`. Put the priority in the weight column and
+     leave eta blank. Render the `backlog-open:` line as one line under the
+     table (open total, per-tier counts, and that the rest is in
+     `docs/BACKLOG.md`). A `backlog-other-state:` line (rows whose state is
+     neither open nor closed) is rendered as one more line under it, never dropped.
+   - `backlog-source: roadmap` — no `BACKLOG.md`; the rows are the ROADMAP 🗂
+     table's first 8 (`backlog (N):` then per-row lines with real
+     weight/eta). A `… +M more — see ROADMAP.md` line means M rows were left
+     out: say so in one line, never imply the table is complete.
+   - `backlog-source: roadmap (BACKLOG.md present, index not recognized)` —
+     same rows as above, and add one honest line that `BACKLOG.md` exists but
+     its index could not be read (glance at the file). Never present it as if
+     there were no `BACKLOG.md`.
+   If an adopter's ROADMAP backlog is a bare `·` list instead of a table, the
+   rows are name-only and the weight/eta cells are simply blank.
 
 6. **Out-of-step line** (conditional, one line, only when the blob carries
    `current-conflicts:`) — the `current` prose names a station the mainline
    table already marks finished. Render it as an **observation, not a
    verdict**: "`current` still names X, and X is already finished — worth a
-   look." Never "these two contradict each other." The check cannot know *why*
-   a name appears in the prose, so a deliberate backward reference ("the way we
-   did the auth rewrite") trips it legitimately; a false alarm is affordable only
-   while what is reported is something to glance at.
+   look." Never "these two contradict each other."
 
 7. **Skipped-rows note** (only when the blob's `crossread-skipped:` is
    non-zero) — say that N finished rows did not take part in the check above
    because of the shape of their names. The blob prints this line **always**,
-   0 included, and 0 is the common case; a non-zero value means the check is
-   quietly doing less than it appears to, which is the reader's to know. Do not
-   render a "0 skipped" line on the card — surface it only when it is not 0,
-   but never treat its absence from the card as the number being unavailable.
+   0 included, and 0 is the common case. Do not render a "0 skipped" line on
+   the card — surface it only when it is not 0, but never treat its absence
+   from the card as the number being unavailable.
 
 Glyph rules: a status glyph sits in a fixed left column so the eye can scan
 it as one line per entry — e.g. `✓` done · `▶` doing (the focal row only)
 · `○` future, with `◐` and `⚠` available for partial/blocked if the data
-supports it. These left-column status glyphs are distinct from the single
-focus glyph in rule 3: every line (done, doing, future alike) may carry its
-own status glyph, and doing so is unaffected by the "exactly one focus
-marker" invariant — that invariant is about `▶`-as-focus-marker only; per
-rule 3, a collapsed non-focal `doing` row takes the `○` status glyph, not
-`▶`, so `▶` never appears more than once in the block. Keep the glyph set
+supports it. Every line may carry its own status glyph; the "exactly one"
+invariant in rule 3 is about `▶`-as-focus-marker only. Keep the glyph set
 monochrome-safe (no meaning carried by color alone). A progress fraction
 (e.g. a `done/total` stations count) may lead the collapsed-done line at
 the phase/arc level — never a per-leaf bar, and never a block/ASCII
-progress bar at any level: calibration against a real terminal render
-found a bar reads as clutter and misaligns in-terminal, so the bare
-fraction is the chosen form. The exact glyph vocabulary, column widths, and
+progress bar at any level. The exact glyph vocabulary, column widths, and
 line budget beyond this are intentionally left uncalibrated here; verify
 them against a real terminal render before treating any specific ASCII
 layout as final.
